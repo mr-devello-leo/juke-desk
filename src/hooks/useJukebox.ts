@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { DefaultPresetId } from "@/lib/defaultTrack";
 import {
   getSupabaseClient,
   isSupabaseConfigured,
@@ -9,28 +10,61 @@ import {
 import { extractYoutubeVideoId } from "@/lib/youtube";
 import type {
   PlayerSettings,
+  TopLikedTrack,
   Track,
   TrackWithVotes,
   Vote,
   VoteType,
   YoutubeMetadata,
+  YoutubePlaylistResponse,
 } from "@/types/jukebox";
 
 const REALTIME_FETCH_DEBOUNCE_MS = 150;
 const VOLUME_SYNC_DEBOUNCE_MS = 200;
 const HISTORY_LIMIT = 15;
+const TOP_LIKED_LIMIT = 10;
+const MAX_MESSAGE_LENGTH = 60;
+
+function parseBgmMode(raw?: string | null): DefaultPresetId {
+  if (
+    raw === "auto" ||
+    raw === "christmas" ||
+    raw === "jazz" ||
+    raw === "piano" ||
+    raw === "synthwave" ||
+    raw === "custom"
+  ) {
+    return raw;
+  }
+  return "auto";
+}
+
+export interface AddPlaylistResult {
+  playlistTitle: string;
+  addedCount: number;
+  skippedCount: number;
+  duplicateCount: number;
+  addedIds: string[];
+}
 
 interface UseJukeboxResult {
   nowPlaying: TrackWithVotes | null;
   queue: TrackWithVotes[];
   history: TrackWithVotes[];
+  topLikedTracks: TopLikedTrack[];
   volume: number;
   isMuted: boolean;
+  bgmMode: DefaultPresetId;
   isLoading: boolean;
   error: string | null;
   skipThreshold: number;
   isConfigured: boolean;
-  addTrack: (url: string, requestedBy: string) => Promise<string>;
+  addTrack: (
+    url: string,
+    requestedBy: string,
+    message?: string
+  ) => Promise<string>;
+  addPlaylist: (url: string, requestedBy: string) => Promise<AddPlaylistResult>;
   toggleVote: (trackId: string, type: VoteType) => Promise<void>;
   advanceToNextTrack: (
     currentTrackId: string | null,
@@ -42,14 +76,17 @@ interface UseJukeboxResult {
   removeTrack: (trackId: string) => Promise<void>;
   updateVolume: (nextVolume: number) => Promise<void>;
   toggleMute: () => Promise<void>;
+  updateBgmMode: (nextMode: DefaultPresetId) => Promise<void>;
   refresh: () => Promise<void>;
 }
 
 export function useJukebox(userId: string): UseJukeboxResult {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [votes, setVotes] = useState<Vote[]>([]);
+  const [topLikedTracks, setTopLikedTracks] = useState<TopLikedTrack[]>([]);
   const [volume, setVolumeState] = useState<number>(70);
   const [isMuted, setIsMutedState] = useState<boolean>(false);
+  const [bgmMode, setBgmModeState] = useState<DefaultPresetId>("auto");
   const [isLoading, setIsLoading] = useState<boolean>(isSupabaseConfigured);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,20 +100,22 @@ export function useJukebox(userId: string): UseJukeboxResult {
       return;
     }
 
-    const [activeResult, historyResult, settingsResult] = await Promise.all([
-      supabase
-        .from("tracks")
-        .select("*")
-        .in("status", ["playing", "queued"])
-        .order("created_at", { ascending: true }),
-      supabase
-        .from("tracks")
-        .select("*")
-        .in("status", ["played", "skipped"])
-        .order("created_at", { ascending: false })
-        .limit(HISTORY_LIMIT),
-      supabase.from("player_settings").select("*").eq("id", 1).maybeSingle(),
-    ]);
+    const [activeResult, historyResult, settingsResult, allLikeVotesResult] =
+      await Promise.all([
+        supabase
+          .from("tracks")
+          .select("*")
+          .in("status", ["playing", "queued"])
+          .order("created_at", { ascending: true }),
+        supabase
+          .from("tracks")
+          .select("*")
+          .in("status", ["played", "skipped"])
+          .order("created_at", { ascending: false })
+          .limit(HISTORY_LIMIT),
+        supabase.from("player_settings").select("*").eq("id", 1).maybeSingle(),
+        supabase.from("votes").select("track_id").eq("type", "like"),
+      ]);
 
     if (activeResult.error) {
       setError(`곡 목록을 불러오지 못했습니다: ${activeResult.error.message}`);
@@ -97,31 +136,112 @@ export function useJukebox(userId: string): UseJukeboxResult {
     const mergedTracks = [...activeTracks, ...historyTracks];
     const trackIds = mergedTracks.map((track) => track.id);
 
-    let nextVotes: Vote[] = [];
-    if (trackIds.length > 0) {
-      const votesResult = await supabase
-        .from("votes")
-        .select("*")
-        .in("track_id", trackIds);
-
-      if (votesResult.error) {
-        setError(
-          `투표 정보를 불러오지 못했습니다: ${votesResult.error.message}`
+    // 인기곡 집계용 상위 track_id 추출
+    const likeCountsByTrackId = new Map<string, number>();
+    if (!allLikeVotesResult.error && allLikeVotesResult.data) {
+      for (const row of allLikeVotesResult.data as Array<{ track_id: string }>) {
+        likeCountsByTrackId.set(
+          row.track_id,
+          (likeCountsByTrackId.get(row.track_id) ?? 0) + 1
         );
-        setIsLoading(false);
-        return;
+      }
+    }
+
+    const topTrackIds = Array.from(likeCountsByTrackId.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 30)
+      .map(([trackId]) => trackId);
+
+    const [votesResult, topTracksResult] = await Promise.all([
+      trackIds.length > 0
+        ? supabase.from("votes").select("*").in("track_id", trackIds)
+        : Promise.resolve({ data: [], error: null }),
+      topTrackIds.length > 0
+        ? supabase
+            .from("tracks")
+            .select("id, video_id, title, author_name, thumbnail_url, requested_by, created_at")
+            .in("id", topTrackIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    if (votesResult.error) {
+      setError(
+        `투표 정보를 불러오지 못했습니다: ${votesResult.error.message}`
+      );
+      setIsLoading(false);
+      return;
+    }
+
+    // video_id 기준으로 좋아요 수 합산 (같은 노래 중복 신청 시 통합 집계)
+    if (!topTracksResult.error && topTracksResult.data) {
+      const aggregated = new Map<
+        string,
+        TopLikedTrack & { latestCreatedAt: number }
+      >();
+
+      for (const row of topTracksResult.data as Array<{
+        id: string;
+        video_id: string;
+        title: string;
+        author_name: string;
+        thumbnail_url: string;
+        requested_by: string;
+        created_at: string;
+      }>) {
+        const likes = likeCountsByTrackId.get(row.id) ?? 0;
+        if (likes <= 0) continue;
+
+        const createdAtMs = Date.parse(row.created_at) || 0;
+        const existing = aggregated.get(row.video_id);
+
+        if (existing) {
+          existing.totalLikes += likes;
+          if (createdAtMs >= existing.latestCreatedAt) {
+            existing.latestCreatedAt = createdAtMs;
+            existing.lastRequestedBy = row.requested_by;
+            existing.title = row.title;
+            existing.authorName = row.author_name;
+            existing.thumbnailUrl = row.thumbnail_url;
+          }
+        } else {
+          aggregated.set(row.video_id, {
+            videoId: row.video_id,
+            title: row.title,
+            authorName: row.author_name,
+            thumbnailUrl: row.thumbnail_url,
+            totalLikes: likes,
+            lastRequestedBy: row.requested_by,
+            latestCreatedAt: createdAtMs,
+          });
+        }
       }
 
-      nextVotes = (votesResult.data ?? []) as Vote[];
+      const sortedTop: TopLikedTrack[] = Array.from(aggregated.values())
+        .sort(
+          (a, b) =>
+            b.totalLikes - a.totalLikes || b.latestCreatedAt - a.latestCreatedAt
+        )
+        .slice(0, TOP_LIKED_LIMIT)
+        .map(({ latestCreatedAt: _unused, ...item }) => {
+          void _unused;
+          return item;
+        });
+
+      setTopLikedTracks(sortedTop);
+    } else {
+      setTopLikedTracks([]);
     }
 
     setTracks(mergedTracks);
-    setVotes(nextVotes);
+    setVotes((votesResult.data ?? []) as Vote[]);
 
     if (!settingsResult.error && settingsResult.data) {
       const settings = settingsResult.data as PlayerSettings;
       setVolumeState(settings.volume);
       setIsMutedState(settings.is_muted);
+      if (settings.bgm_mode) {
+        setBgmModeState(parseBgmMode(settings.bgm_mode));
+      }
     }
 
     setError(null);
@@ -179,6 +299,9 @@ export function useJukebox(userId: string): UseJukeboxResult {
           }
           if (typeof next?.is_muted === "boolean") {
             setIsMutedState(next.is_muted);
+          }
+          if (typeof next?.bgm_mode === "string") {
+            setBgmModeState(parseBgmMode(next.bgm_mode));
           }
         }
       )
@@ -313,7 +436,7 @@ export function useJukebox(userId: string): UseJukeboxResult {
   );
 
   const addTrack = useCallback(
-    async (url: string, requestedBy: string) => {
+    async (url: string, requestedBy: string, message?: string) => {
       const supabase = getSupabaseClient();
       if (!supabase) {
         throw new Error("Supabase 환경 변수가 설정되지 않았습니다.");
@@ -361,6 +484,7 @@ export function useJukebox(userId: string): UseJukeboxResult {
         .limit(1);
 
       const hasPlayingTrack = (playingRows?.length ?? 0) > 0;
+      const trimmedMessage = message?.trim().slice(0, MAX_MESSAGE_LENGTH) || null;
 
       const { data: insertedRow, error: insertError } = await supabase
         .from("tracks")
@@ -370,6 +494,7 @@ export function useJukebox(userId: string): UseJukeboxResult {
           author_name: metadata.authorName,
           thumbnail_url: metadata.thumbnailUrl,
           requested_by: requestedBy.trim() || "익명",
+          message: trimmedMessage,
           status: hasPlayingTrack ? "queued" : "playing",
           started_at: hasPlayingTrack ? null : new Date().toISOString(),
         })
@@ -382,6 +507,106 @@ export function useJukebox(userId: string): UseJukeboxResult {
 
       await fetchAll();
       return (insertedRow as { id: string }).id;
+    },
+    [fetchAll]
+  );
+
+  const addPlaylist = useCallback(
+    async (url: string, requestedBy: string): Promise<AddPlaylistResult> => {
+      const supabase = getSupabaseClient();
+      if (!supabase) {
+        throw new Error("Supabase 환경 변수가 설정되지 않았습니다.");
+      }
+
+      const response = await fetch(
+        `/api/youtube/playlist?list=${encodeURIComponent(url.trim())}`
+      );
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        throw new Error(
+          body?.error ?? "유튜브 재생목록을 불러오지 못했습니다."
+        );
+      }
+
+      const playlist = (await response.json()) as YoutubePlaylistResponse;
+
+      const { data: activeRows } = await supabase
+        .from("tracks")
+        .select("video_id, status")
+        .in("status", ["playing", "queued"]);
+
+      const existingVideoIds = new Set(
+        ((activeRows ?? []) as Array<{ video_id: string; status: string }>).map(
+          (row) => row.video_id
+        )
+      );
+      let hasPlayingTrack = (
+        (activeRows ?? []) as Array<{ status: string }>
+      ).some((row) => row.status === "playing");
+
+      const uniqueTracks: YoutubeMetadata[] = [];
+      let duplicateCount = 0;
+
+      for (const item of playlist.tracks) {
+        if (existingVideoIds.has(item.videoId)) {
+          duplicateCount += 1;
+          continue;
+        }
+        existingVideoIds.add(item.videoId);
+        uniqueTracks.push(item);
+      }
+
+      if (uniqueTracks.length === 0) {
+        throw new Error(
+          "재생목록의 모든 곡이 이미 재생 중이거나 대기열에 등록되어 있습니다."
+        );
+      }
+
+      const requester = requestedBy.trim() || "마스터";
+      const baseMs = Date.now();
+      const rowsToInsert = uniqueTracks.map((item, index) => {
+        const shouldPlayNow = !hasPlayingTrack && index === 0;
+        if (shouldPlayNow) {
+          hasPlayingTrack = true;
+        }
+        const timestamp = new Date(baseMs + index * 1000).toISOString();
+        return {
+          video_id: item.videoId,
+          title: item.title,
+          author_name: item.authorName,
+          thumbnail_url: item.thumbnailUrl,
+          requested_by: requester,
+          message: null,
+          status: shouldPlayNow ? "playing" : "queued",
+          created_at: timestamp,
+          started_at: shouldPlayNow ? timestamp : null,
+        };
+      });
+
+      const { data: insertedRows, error: insertError } = await supabase
+        .from("tracks")
+        .insert(rowsToInsert)
+        .select("id");
+
+      if (insertError) {
+        throw new Error(
+          `재생목록 곡을 추가하지 못했습니다: ${insertError.message}`
+        );
+      }
+
+      await fetchAll();
+
+      return {
+        playlistTitle: playlist.playlistTitle,
+        addedCount: rowsToInsert.length,
+        skippedCount: playlist.skippedCount,
+        duplicateCount,
+        addedIds: ((insertedRows ?? []) as Array<{ id: string }>).map(
+          (row) => row.id
+        ),
+      };
     },
     [fetchAll]
   );
@@ -568,17 +793,38 @@ export function useJukebox(userId: string): UseJukeboxResult {
     });
   }, [isMuted, volume]);
 
+  const updateBgmMode = useCallback(
+    async (nextMode: DefaultPresetId) => {
+      setBgmModeState(nextMode);
+
+      const supabase = getSupabaseClient();
+      if (!supabase) return;
+
+      await supabase.from("player_settings").upsert({
+        id: 1,
+        volume,
+        is_muted: isMuted,
+        bgm_mode: nextMode,
+        updated_at: new Date().toISOString(),
+      });
+    },
+    [volume, isMuted]
+  );
+
   return {
     nowPlaying,
     queue,
     history,
+    topLikedTracks,
     volume,
     isMuted,
+    bgmMode,
     isLoading,
     error,
     skipThreshold: SKIP_THRESHOLD,
     isConfigured: isSupabaseConfigured,
     addTrack,
+    addPlaylist,
     toggleVote,
     advanceToNextTrack,
     playTrackNow,
@@ -587,6 +833,7 @@ export function useJukebox(userId: string): UseJukeboxResult {
     removeTrack,
     updateVolume,
     toggleMute,
+    updateBgmMode,
     refresh: fetchAll,
   };
 }

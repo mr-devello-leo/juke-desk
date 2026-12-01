@@ -9,6 +9,7 @@ import {
   type FormEvent,
 } from "react";
 import Link from "next/link";
+import { QRCodeSVG } from "qrcode.react";
 import YouTube, {
   type YouTubeEvent,
   type YouTubePlayer,
@@ -18,8 +19,10 @@ import {
   ArrowLeft,
   Disc3,
   Loader2,
+  MessageSquareQuote,
   Music2,
   Play,
+  QrCode,
   Settings2,
   SkipForward,
   Smartphone,
@@ -66,24 +69,37 @@ function useAutoRecommendedPresetId(): Exclude<
   );
 }
 
+function useRemoteOrigin(): string {
+  return useSyncExternalStore(
+    emptySubscribe,
+    () => window.location.origin,
+    () => "https://juke-desk.vercel.app"
+  );
+}
+
 export function HostPlayer() {
   const {
     nowPlaying,
     queue,
     volume,
     isMuted,
+    bgmMode,
     skipThreshold,
     isConfigured,
     advanceToNextTrack,
+    updateBgmMode,
   } = useJukebox("host-player");
 
   const storedConfig = useStoredDefaultBgmConfig();
   const autoPresetId = useAutoRecommendedPresetId();
+  const remoteOrigin = useRemoteOrigin();
+
   const [configOverride, setConfigOverride] = useState<DefaultBgmConfig | null>(
     null
   );
   const [isDefaultBgmEnabled, setIsDefaultBgmEnabled] = useState(true);
   const [isEditingDefault, setIsEditingDefault] = useState(false);
+  const [showQrCode, setShowQrCode] = useState(true);
   const [defaultUrlInput, setDefaultUrlInput] = useState("");
   const [isSavingDefault, setIsSavingDefault] = useState(false);
   const [defaultFormError, setDefaultFormError] = useState<string | null>(null);
@@ -97,11 +113,20 @@ export function HostPlayer() {
   const errorSkipTimerRef = useRef<number | null>(null);
   const defaultErrorCountRef = useRef<number>(0);
 
-  const bgmConfig = configOverride ?? storedConfig;
+  const localConfig = configOverride ?? storedConfig;
+  const effectiveMode: DefaultPresetId =
+    bgmMode === "custom" && !localConfig.customTrack ? "auto" : bgmMode;
+  const bgmConfig: DefaultBgmConfig = {
+    mode: effectiveMode,
+    customTrack: localConfig.customTrack,
+  };
   const defaultTrack = resolveDefaultTrack(bgmConfig, autoPresetId);
   const isPlayingDefault = !nowPlaying && isDefaultBgmEnabled;
 
-  const updateBgmConfig = (next: DefaultBgmConfig, resetErrorCount = true) => {
+  const updateLocalBgmConfig = (
+    next: DefaultBgmConfig,
+    resetErrorCount = true
+  ) => {
     saveStoredDefaultBgmConfig(next);
     setConfigOverride(next);
     setPlayerNotice(null);
@@ -191,7 +216,6 @@ export function HostPlayer() {
       return;
     }
 
-    // 추천 BGM이 일반 영상(라이브가 아닌 경우)이라면 끝나면 처음부터 반복 재생
     if (isDefaultBgmEnabled) {
       event.target.seekTo(0, true);
       event.target.playVideo();
@@ -231,13 +255,14 @@ export function HostPlayer() {
         `기본 BGM을 재생할 수 없어 (Error ${code}) 2초 뒤 '${fallbackTrack.label}' 테마로 자동 전환합니다.`
       );
       errorSkipTimerRef.current = window.setTimeout(() => {
-        updateBgmConfig(
+        updateLocalBgmConfig(
           {
             ...bgmConfig,
             mode: fallbackPresetId,
           },
           false
         );
+        void updateBgmMode(fallbackPresetId);
       }, 2000);
       return;
     }
@@ -254,10 +279,11 @@ export function HostPlayer() {
   };
 
   const handleSelectMode = (mode: DefaultPresetId) => {
-    updateBgmConfig({
+    updateLocalBgmConfig({
       ...bgmConfig,
       mode,
     });
+    void updateBgmMode(mode);
   };
 
   const handleSaveCustomTrack = async (event: FormEvent) => {
@@ -293,10 +319,11 @@ export function HostPlayer() {
         authorName: metadata.authorName,
       };
 
-      updateBgmConfig({
+      updateLocalBgmConfig({
         mode: "custom",
         customTrack,
       });
+      void updateBgmMode("custom");
       setDefaultUrlInput("");
       setIsEditingDefault(false);
     } catch (err) {
@@ -359,6 +386,19 @@ export function HostPlayer() {
           >
             <Music2 className="h-3.5 w-3.5 shrink-0" />
             추천 BGM {isDefaultBgmEnabled ? "ON" : "OFF"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowQrCode((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+              showQrCode
+                ? "bg-zinc-800 text-zinc-100 ring-1 ring-zinc-700"
+                : "bg-zinc-900 text-zinc-400 ring-1 ring-zinc-800 hover:bg-zinc-800"
+            }`}
+          >
+            <QrCode className="h-3.5 w-3.5 shrink-0" />
+            QR {showQrCode ? "숨기기" : "보기"}
           </button>
 
           <span
@@ -460,7 +500,7 @@ export function HostPlayer() {
       {/* Now Playing Info + Host Controls */}
       <section className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                 {nowPlaying ? "Now Playing" : "Default BGM"}
@@ -482,11 +522,19 @@ export function HostPlayer() {
                   : "재생 대기 중"}
             </p>
             {nowPlaying ? (
-              <p className="text-xs leading-relaxed text-zinc-400">
-                신청자: {nowPlaying.requested_by} · 좋아요{" "}
-                {nowPlaying.likeCount} · 스킵 {nowPlaying.skipCount}/
-                {skipThreshold}
-              </p>
+              <div className="space-y-1.5">
+                <p className="text-xs leading-relaxed text-zinc-400">
+                  신청자: {nowPlaying.requested_by} · 좋아요{" "}
+                  {nowPlaying.likeCount} · 스킵 {nowPlaying.skipCount}/
+                  {skipThreshold}
+                </p>
+                {nowPlaying.message && (
+                  <p className="inline-flex items-start gap-1.5 rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-3 py-1.5 text-xs leading-relaxed text-indigo-200">
+                    <MessageSquareQuote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                    <span>{nowPlaying.message}</span>
+                  </p>
+                )}
+              </div>
             ) : isDefaultBgmEnabled ? (
               <p className="text-xs leading-relaxed break-keep text-zinc-400">
                 {defaultTrack.authorName ? `${defaultTrack.authorName} · ` : ""}
@@ -521,7 +569,12 @@ export function HostPlayer() {
 
         {/* Quick Theme Presets */}
         <div className="space-y-2 border-t border-zinc-800/80 pt-3.5">
-          <p className="text-xs font-medium text-zinc-400">추천 테마</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-zinc-400">추천 테마</p>
+            <span className="text-[11px] text-zinc-500">
+              마스터 리모컨과 실시간 동기화
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -615,39 +668,74 @@ export function HostPlayer() {
         </section>
       )}
 
-      {/* Queue Preview */}
-      <section className="space-y-2.5 pb-4">
-        <h2 className="text-sm font-semibold text-zinc-300">
-          다음 대기 곡 ({queue.length})
-        </h2>
-        {queue.length === 0 ? (
-          <p className="rounded-2xl border border-dashed border-zinc-800 px-4 py-6 text-center text-xs leading-relaxed break-keep text-zinc-500">
-            예정된 다음 곡이 없습니다. 현재 곡이 끝나면 추천 BGM(
-            {defaultTrack.label})이 재생됩니다.
-          </p>
-        ) : (
-          <ul className="space-y-2">
-            {queue.slice(0, 5).map((track, index) => (
-              <li
-                key={track.id}
-                className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3 text-sm"
-              >
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="shrink-0 text-xs font-semibold text-zinc-500">
-                    {index + 1}
+      {/* Queue Preview + Remote QR Code */}
+      <div
+        className={`grid gap-5 pb-4 ${
+          showQrCode ? "sm:grid-cols-[1fr_220px]" : "grid-cols-1"
+        }`}
+      >
+        <section className="space-y-2.5">
+          <h2 className="text-sm font-semibold text-zinc-300">
+            다음 대기 곡 ({queue.length})
+          </h2>
+          {queue.length === 0 ? (
+            <p className="rounded-2xl border border-dashed border-zinc-800 px-4 py-6 text-center text-xs leading-relaxed break-keep text-zinc-500">
+              예정된 다음 곡이 없습니다. 현재 곡이 끝나면 추천 BGM(
+              {defaultTrack.label})이 재생됩니다.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {queue.slice(0, 5).map((track, index) => (
+                <li
+                  key={track.id}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3 text-sm"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="shrink-0 text-xs font-semibold text-zinc-500">
+                      {index + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-zinc-200">
+                        {track.title}
+                      </p>
+                      {track.message && (
+                        <p className="truncate text-xs text-indigo-300/80">
+                          &ldquo;{track.message}&rdquo;
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-xs whitespace-nowrap text-zinc-500">
+                    {track.requested_by}
                   </span>
-                  <span className="truncate font-medium text-zinc-200">
-                    {track.title}
-                  </span>
-                </div>
-                <span className="shrink-0 text-xs whitespace-nowrap text-zinc-500">
-                  {track.requested_by}
-                </span>
-              </li>
-            ))}
-          </ul>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {showQrCode && (
+          <aside className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-zinc-800 bg-zinc-900/60 p-4 text-center">
+            <div className="rounded-2xl bg-white p-2.5 shadow-sm">
+              <QRCodeSVG
+                value={remoteOrigin}
+                size={128}
+                bgColor="#ffffff"
+                fgColor="#09090b"
+                level="M"
+              />
+            </div>
+            <div className="space-y-0.5">
+              <p className="text-xs font-semibold text-white">
+                노래 신청 리모컨 QR
+              </p>
+              <p className="text-[11px] leading-relaxed break-keep text-zinc-400">
+                카메라로 스캔해서 바로 노래를 신청해 보세요
+              </p>
+            </div>
+          </aside>
         )}
-      </section>
+      </div>
     </div>
   );
 }

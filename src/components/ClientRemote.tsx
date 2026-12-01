@@ -11,20 +11,30 @@ import {
   Disc3,
   FastForward,
   Heart,
+  History,
   ListMusic,
+  ListPlus,
   Loader2,
+  MessageSquareQuote,
   Play,
   Plus,
   Radio,
   RotateCcw,
   SkipForward,
+  Sparkles,
   Trash2,
+  Trophy,
   User,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { SetupGuideBanner } from "@/components/SetupGuideBanner";
 import { useJukebox } from "@/hooks/useJukebox";
+import {
+  PRESET_ORDER,
+  RECOMMENDED_PRESETS,
+  type DefaultPresetId,
+} from "@/lib/defaultTrack";
 import {
   addStoredMyTrackId,
   getOrCreateUserId,
@@ -76,7 +86,9 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
   const [isEditingNickname, setIsEditingNickname] = useState(false);
   const [nicknameDraft, setNicknameDraft] = useState("");
 
+  const [submitMode, setSubmitMode] = useState<"single" | "playlist">("single");
   const [urlInput, setUrlInput] = useState("");
+  const [messageInput, setMessageInput] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
@@ -84,6 +96,9 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
   const [confirmClearQueue, setConfirmClearQueue] = useState(false);
   const [requeueTrackId, setRequeueTrackId] = useState<string | null>(null);
+  const [bottomTab, setBottomTab] = useState<"history" | "hallOfFame">(
+    "history"
+  );
 
   const nickname = nicknameOverride ?? initialNickname;
   const myTrackIdSet = useMemo(
@@ -95,13 +110,16 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
     nowPlaying,
     queue,
     history,
+    topLikedTracks,
     volume,
     isMuted,
+    bgmMode,
     isLoading,
     error,
     skipThreshold,
     isConfigured,
     addTrack,
+    addPlaylist,
     toggleVote,
     advanceToNextTrack,
     playTrackNow,
@@ -110,6 +128,7 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
     removeTrack,
     updateVolume,
     toggleMute,
+    updateBgmMode,
   } = useJukebox(userId);
 
   const handleSaveNickname = (event: FormEvent) => {
@@ -126,22 +145,54 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
     setIsEditingNickname(true);
   };
 
-  const handleAddTrack = async (event: FormEvent) => {
+  const handleSubmitForm = async (event: FormEvent) => {
     event.preventDefault();
     setFormError(null);
     setFormSuccess(null);
 
     if (!urlInput.trim()) {
-      setFormError("유튜브 링크를 입력해 주세요.");
+      setFormError(
+        submitMode === "playlist"
+          ? "유튜브 재생목록 링크를 입력해 주세요."
+          : "유튜브 링크를 입력해 주세요."
+      );
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const insertedTrackId = await addTrack(urlInput, nickname || "익명");
-      setMyTrackIdsOverride(addStoredMyTrackId(insertedTrackId));
-      setUrlInput("");
-      setFormSuccess("대기열에 곡이 추가되었습니다.");
+      if (isMaster && submitMode === "playlist") {
+        const result = await addPlaylist(urlInput, nickname || "마스터");
+        let latestMyIds = myTrackIdsOverride ?? initialMyTrackIds;
+        for (const id of result.addedIds) {
+          latestMyIds = addStoredMyTrackId(id);
+        }
+        setMyTrackIdsOverride(latestMyIds);
+        setUrlInput("");
+
+        const details: string[] = [];
+        if (result.skippedCount > 0) {
+          details.push(`외부재생 제한 ${result.skippedCount}곡 제외`);
+        }
+        if (result.duplicateCount > 0) {
+          details.push(`중복 ${result.duplicateCount}곡 제외`);
+        }
+        const detailSuffix =
+          details.length > 0 ? ` (${details.join(", ")})` : "";
+        setFormSuccess(
+          `'${result.playlistTitle}'에서 ${result.addedCount}곡을 대기열에 추가했습니다.${detailSuffix}`
+        );
+      } else {
+        const insertedTrackId = await addTrack(
+          urlInput,
+          nickname || "익명",
+          messageInput
+        );
+        setMyTrackIdsOverride(addStoredMyTrackId(insertedTrackId));
+        setUrlInput("");
+        setMessageInput("");
+        setFormSuccess("대기열에 곡이 추가되었습니다.");
+      }
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : "곡 추가에 실패했습니다."
@@ -170,11 +221,11 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
     return ids;
   }, [nowPlaying, queue]);
 
-  const handleRequeueTrack = async (trackId: string, videoId: string) => {
+  const handleRequeueTrack = async (trackKey: string, videoId: string) => {
     if (requeueTrackId) return;
     setFormError(null);
     setFormSuccess(null);
-    setRequeueTrackId(trackId);
+    setRequeueTrackId(trackKey);
     try {
       const insertedTrackId = await addTrack(videoId, nickname || "익명");
       setMyTrackIdsOverride(addStoredMyTrackId(insertedTrackId));
@@ -234,6 +285,10 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
     void runMasterAction("clear-queue", () => clearQueue());
   };
 
+  const handleSelectRemoteBgmMode = (mode: DefaultPresetId) => {
+    void runMasterAction(`bgm-${mode}`, () => updateBgmMode(mode));
+  };
+
   const skipProgress = nowPlaying
     ? Math.min(100, Math.round((nowPlaying.skipCount / skipThreshold) * 100))
     : 0;
@@ -269,7 +324,7 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
             </div>
             <p className="text-xs text-zinc-400">
               {isMaster
-                ? "마스터 리모컨 · 즉시 스킵 및 대기열 순서 제어"
+                ? "마스터 리모컨 · 즉시 스킵, 대기열 및 BGM 원격 제어"
                 : "사무실 공용 BGM 주크박스 리모컨"}
             </p>
           </div>
@@ -382,6 +437,13 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
                   </span>
                 </p>
 
+                {nowPlaying.message && (
+                  <p className="mt-1 inline-flex items-start gap-1.5 rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-3 py-1.5 text-xs leading-relaxed text-indigo-200">
+                    <MessageSquareQuote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                    <span>{nowPlaying.message}</span>
+                  </p>
+                )}
+
                 <div className="flex flex-wrap items-center gap-2 pt-2">
                   <button
                     type="button"
@@ -466,8 +528,8 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
         )}
       </section>
 
-      {/* Remote Volume Control */}
-      <section className="rounded-3xl border border-zinc-800 bg-zinc-900/50 px-5 py-4">
+      {/* Remote Volume Control (+ Master Remote BGM Theme Switcher) */}
+      <section className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/50 px-5 py-4">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -509,40 +571,160 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
             />
           </div>
         </div>
+
+        {isMaster && (
+          <div className="space-y-2 border-t border-zinc-800/80 pt-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                추천 BGM 테마 원격 변경
+              </span>
+              <span className="text-[11px] text-zinc-500">
+                대기열이 비었을 때 재생
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!isConfigured || pendingActionId !== null}
+                onClick={() => handleSelectRemoteBgmMode("auto")}
+                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition disabled:opacity-50 ${
+                  bgmMode === "auto"
+                    ? "bg-amber-500 font-bold text-zinc-950"
+                    : "bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800"
+                }`}
+              >
+                <Sparkles className="h-3 w-3 shrink-0" />
+                자동 추천
+              </button>
+
+              {PRESET_ORDER.map((presetId) => {
+                const preset = RECOMMENDED_PRESETS[presetId];
+                const isSelected = bgmMode === presetId;
+                return (
+                  <button
+                    key={presetId}
+                    type="button"
+                    disabled={!isConfigured || pendingActionId !== null}
+                    onClick={() => handleSelectRemoteBgmMode(presetId)}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition disabled:opacity-50 ${
+                      isSelected
+                        ? "bg-amber-500 font-bold text-zinc-950"
+                        : "bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
-      {/* Add Track Form */}
+      {/* Add Track / Playlist Form */}
       <section className="rounded-3xl border border-zinc-800 bg-zinc-900/50 p-5">
-        <form onSubmit={handleAddTrack} className="space-y-3">
-          <label
-            htmlFor="youtube-url-input"
-            className="block text-sm font-semibold text-zinc-200"
-          >
-            노래 신청하기 (YouTube 링크)
-          </label>
+        <form onSubmit={handleSubmitForm} className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label
+              htmlFor="youtube-url-input"
+              className="block text-sm font-semibold text-zinc-200"
+            >
+              {isMaster && submitMode === "playlist"
+                ? "재생목록 한 번에 담기 (최대 15곡)"
+                : "노래 신청하기 (YouTube 링크)"}
+            </label>
+
+            {isMaster && (
+              <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubmitMode("single");
+                    setFormError(null);
+                    setFormSuccess(null);
+                  }}
+                  className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                    submitMode === "single"
+                      ? "bg-zinc-800 text-white"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  단일 곡
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubmitMode("playlist");
+                    setFormError(null);
+                    setFormSuccess(null);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                    submitMode === "playlist"
+                      ? "bg-amber-500 font-semibold text-zinc-950"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  <ListPlus className="h-3.5 w-3.5" />
+                  재생목록 담기
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
               id="youtube-url-input"
               type="text"
               value={urlInput}
               onChange={(event) => setUrlInput(event.target.value)}
-              placeholder="https://www.youtube.com/watch?v=... 또는 youtu.be/..."
+              placeholder={
+                isMaster && submitMode === "playlist"
+                  ? "https://www.youtube.com/playlist?list=PL..."
+                  : "https://www.youtube.com/watch?v=... 또는 youtu.be/..."
+              }
               disabled={!isConfigured || isSubmitting}
               className="min-w-0 flex-1 rounded-2xl border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-white placeholder-zinc-500 focus:border-indigo-500 focus:outline-none disabled:opacity-50"
             />
             <button
               type="submit"
               disabled={!isConfigured || isSubmitting}
-              className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+              className={`inline-flex items-center justify-center gap-1.5 rounded-2xl px-5 py-3 text-sm font-semibold whitespace-nowrap transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                isMaster && submitMode === "playlist"
+                  ? "bg-amber-500 text-zinc-950 hover:bg-amber-400"
+                  : "bg-indigo-600 text-white hover:bg-indigo-500"
+              }`}
             >
               {isSubmitting ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
+              ) : isMaster && submitMode === "playlist" ? (
+                <ListPlus className="h-4 w-4" />
               ) : (
                 <Plus className="h-4 w-4" />
               )}
-              신청
+              {isMaster && submitMode === "playlist" ? "한 번에 담기" : "신청"}
             </button>
           </div>
+
+          {(!isMaster || submitMode === "single") && (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={messageInput}
+                onChange={(event) => setMessageInput(event.target.value)}
+                placeholder="한 줄 사연/멘트 (선택 · 예: 오후 3시 졸음 퇴치용)"
+                maxLength={60}
+                disabled={!isConfigured || isSubmitting}
+                aria-label="신청곡 한 줄 멘트 (선택)"
+                className="min-w-0 flex-1 rounded-xl border border-zinc-800 bg-zinc-950/80 px-3.5 py-2 text-xs text-zinc-200 placeholder-zinc-500 focus:border-indigo-500/70 focus:outline-none disabled:opacity-50"
+              />
+              {messageInput.length > 0 && (
+                <span className="shrink-0 text-[11px] tabular-nums text-zinc-500">
+                  {messageInput.length}/60
+                </span>
+              )}
+            </div>
+          )}
 
           {formError && <p className="text-xs text-red-400">{formError}</p>}
           {formSuccess && (
@@ -629,6 +811,11 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
                         {isMyTrack ? " (나)" : ""}
                         {track.author_name ? ` · ${track.author_name}` : ""}
                       </p>
+                      {track.message && (
+                        <p className="mt-0.5 truncate text-[11px] text-indigo-300/90">
+                          &ldquo;{track.message}&rdquo;
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -725,69 +912,185 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
         )}
       </section>
 
-      {/* Recently Played */}
-      {history.length > 0 && (
+      {/* Recently Played & Hall of Fame Tabs */}
+      {(history.length > 0 || topLikedTracks.length > 0) && (
         <section className="space-y-3 pt-2">
-          <h2 className="text-sm font-semibold text-zinc-400">
-            최근 재생 기록
-          </h2>
-          <ul className="space-y-1.5">
-            {history.map((track) => {
-              const isAlreadyActive = activeVideoIds.has(track.video_id);
-              const isRequeuing = requeueTrackId === track.id;
+          <div className="flex items-center gap-2 border-b border-zinc-800/80 pb-2.5">
+            <button
+              type="button"
+              onClick={() => setBottomTab("history")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                bottomTab === "history"
+                  ? "bg-zinc-800 text-white"
+                  : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              최근 재생 기록 ({history.length})
+            </button>
 
-              return (
-                <li
-                  key={track.id}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-zinc-900/30 px-3 py-2 text-xs text-zinc-400"
-                >
-                  <div className="min-w-0 flex-1 truncate">
-                    <span className="text-zinc-300">{track.title}</span>
-                    <span className="ml-2 text-zinc-500">
-                      ({track.requested_by})
-                    </span>
-                  </div>
+            <button
+              type="button"
+              onClick={() => setBottomTab("hallOfFame")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                bottomTab === "hallOfFame"
+                  ? "bg-rose-500/20 text-rose-200 ring-1 ring-rose-500/30"
+                  : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+              }`}
+            >
+              <Trophy className="h-3.5 w-3.5 text-amber-400" />
+              인기곡 명예의 전당 ({topLikedTracks.length})
+            </button>
+          </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                        track.status === "skipped"
-                          ? "bg-amber-500/15 text-amber-300"
-                          : "bg-zinc-800 text-zinc-400"
-                      }`}
+          {bottomTab === "history" ? (
+            history.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-zinc-800 py-6 text-center text-xs text-zinc-500">
+                아직 재생 완료된 곡이 없습니다.
+              </div>
+            ) : (
+              <ul className="space-y-1.5">
+                {history.map((track) => {
+                  const isAlreadyActive = activeVideoIds.has(track.video_id);
+                  const isRequeuing = requeueTrackId === track.id;
+
+                  return (
+                    <li
+                      key={track.id}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-zinc-900/30 px-3 py-2 text-xs text-zinc-400"
                     >
-                      {track.status === "skipped" ? "스킵됨" : "재생 완료"}
-                    </span>
+                      <div className="min-w-0 flex-1 truncate">
+                        <span className="text-zinc-300">{track.title}</span>
+                        <span className="ml-2 text-zinc-500">
+                          ({track.requested_by})
+                        </span>
+                      </div>
 
-                    <button
-                      type="button"
-                      disabled={
-                        !isConfigured ||
-                        isAlreadyActive ||
-                        requeueTrackId !== null
-                      }
-                      onClick={() =>
-                        void handleRequeueTrack(track.id, track.video_id)
-                      }
-                      title={
-                        isAlreadyActive
-                          ? "이미 재생 중이거나 대기열에 있습니다"
-                          : "대기열에 다시 신청"
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg bg-zinc-800/80 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-indigo-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      {isRequeuing ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <RotateCcw className="h-3 w-3" />
-                      )}
-                      {isAlreadyActive ? "대기 중" : "다시 신청"}
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            track.status === "skipped"
+                              ? "bg-amber-500/15 text-amber-300"
+                              : "bg-zinc-800 text-zinc-400"
+                          }`}
+                        >
+                          {track.status === "skipped" ? "스킵됨" : "재생 완료"}
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={
+                            !isConfigured ||
+                            isAlreadyActive ||
+                            requeueTrackId !== null
+                          }
+                          onClick={() =>
+                            void handleRequeueTrack(track.id, track.video_id)
+                          }
+                          title={
+                            isAlreadyActive
+                              ? "이미 재생 중이거나 대기열에 있습니다"
+                              : "대기열에 다시 신청"
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-zinc-800/80 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-indigo-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {isRequeuing ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RotateCcw className="h-3 w-3" />
+                          )}
+                          {isAlreadyActive ? "대기 중" : "다시 신청"}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )
+          ) : topLikedTracks.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-zinc-800 py-6 text-center text-xs text-zinc-500">
+              아직 좋아요를 받은 곡이 없습니다. 마음에 드는 곡에 하트를 눌러
+              보세요!
+            </div>
+          ) : (
+            <ul className="space-y-2">
+              {topLikedTracks.map((track, index) => {
+                const isAlreadyActive = activeVideoIds.has(track.videoId);
+                const requeueKey = `top-${track.videoId}`;
+                const isRequeuing = requeueTrackId === requeueKey;
+                const rankBadgeClass =
+                  index === 0
+                    ? "bg-amber-400/20 text-amber-300 ring-1 ring-amber-400/40"
+                    : index === 1
+                      ? "bg-zinc-300/15 text-zinc-200 ring-1 ring-zinc-400/30"
+                      : index === 2
+                        ? "bg-orange-500/20 text-orange-300 ring-1 ring-orange-500/30"
+                        : "bg-zinc-800 text-zinc-400";
+
+                return (
+                  <li
+                    key={track.videoId}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-800/80 bg-zinc-900/50 p-2.5 text-xs"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <span
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${rankBadgeClass}`}
+                      >
+                        {index + 1}
+                      </span>
+
+                      <div className="relative h-10 w-16 shrink-0 overflow-hidden rounded-lg bg-zinc-950">
+                        <Image
+                          src={track.thumbnailUrl}
+                          alt={track.title}
+                          fill
+                          sizes="64px"
+                          className="object-cover"
+                        />
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium text-zinc-100">
+                          {track.title}
+                        </p>
+                        <p className="truncate text-[11px] text-zinc-500">
+                          {track.authorName ? `${track.authorName} · ` : ""}
+                          최근 신청: {track.lastRequestedBy}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2 py-1 text-[11px] font-semibold text-rose-300">
+                        <Heart className="h-3 w-3 fill-rose-400 text-rose-400" />
+                        {track.totalLikes}
+                      </span>
+
+                      <button
+                        type="button"
+                        disabled={
+                          !isConfigured ||
+                          isAlreadyActive ||
+                          requeueTrackId !== null
+                        }
+                        onClick={() =>
+                          void handleRequeueTrack(requeueKey, track.videoId)
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-zinc-800/90 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:bg-indigo-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {isRequeuing ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3 w-3" />
+                        )}
+                        {isAlreadyActive ? "대기 중" : "다시 신청"}
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
         </section>
       )}
     </div>

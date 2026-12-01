@@ -9,6 +9,7 @@ export interface Track {
   author_name: string;
   thumbnail_url: string;
   requested_by: string;
+  message: string | null;
   status: TrackStatus;
   created_at: string;
   started_at: string | null;
@@ -29,6 +30,15 @@ export interface TrackWithVotes extends Track {
   skippedByMe: boolean;
 }
 
+export interface TopLikedTrack {
+  videoId: string;
+  title: string;
+  authorName: string;
+  thumbnailUrl: string;
+  totalLikes: number;
+  lastRequestedBy: string;
+}
+
 export interface YoutubeMetadata {
   videoId: string;
   title: string;
@@ -36,9 +46,17 @@ export interface YoutubeMetadata {
   thumbnailUrl: string;
 }
 
+export interface YoutubePlaylistResponse {
+  playlistId: string;
+  playlistTitle: string;
+  tracks: YoutubeMetadata[];
+  skippedCount: number;
+}
+
 export interface PlayerSettings {
   id: number;
   volume: number;
   is_muted: boolean;
+  bgm_mode?: string;
   updated_at: string;
 }

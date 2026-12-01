@@ -9,6 +9,7 @@ create table if not exists public.tracks (
   author_name text not null default '',
   thumbnail_url text not null,
   requested_by text not null,
+  message text,
   status text not null default 'queued'
     check (status in ('queued', 'playing', 'played', 'skipped')),
   created_at timestamptz not null default now(),
@@ -31,16 +32,23 @@ create table if not exists public.votes (
 create index if not exists votes_track_id_idx
   on public.votes (track_id);
 
--- 3. 플레이어 공용 설정 테이블 (원격 볼륨 조절 / 음소거)
+-- 3. 플레이어 공용 설정 테이블 (원격 볼륨 조절 / 음소거 / 추천 BGM 테마)
 create table if not exists public.player_settings (
   id integer primary key default 1 check (id = 1),
   volume integer not null default 70 check (volume >= 0 and volume <= 100),
   is_muted boolean not null default false,
+  bgm_mode text not null default 'auto',
   updated_at timestamptz not null default now()
 );
 
-insert into public.player_settings (id, volume, is_muted)
-values (1, 70, false)
+alter table public.tracks
+  add column if not exists message text;
+
+alter table public.player_settings
+  add column if not exists bgm_mode text not null default 'auto';
+
+insert into public.player_settings (id, volume, is_muted, bgm_mode)
+values (1, 70, false, 'auto')
 on conflict (id) do nothing;
 
 -- 4. RLS(Row Level Security) 설정
