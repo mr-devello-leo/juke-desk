@@ -33,12 +33,32 @@ export async function GET(request: NextRequest) {
     });
 
     if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        return NextResponse.json(
+          {
+            error:
+              "업로더가 외부 사이트 재생(퍼가기)을 막아둔 영상입니다. 같은 노래의 가사(Lyrics) 영상 등 다른 링크로 신청해 주세요.",
+          },
+          { status: 403 }
+        );
+      }
+
+      if (response.status === 404) {
+        return NextResponse.json(
+          {
+            error:
+              "영상을 찾을 수 없습니다. 삭제되었거나 비공개 처리된 유튜브 링크인지 확인해 주세요.",
+          },
+          { status: 404 }
+        );
+      }
+
       return NextResponse.json(
         {
           error:
-            "영상을 찾을 수 없거나 외부 재생(퍼가기)이 제한된 유튜브 영상입니다.",
+            "유튜브 영상 정보를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
         },
-        { status: 404 }
+        { status: 502 }
       );
     }
 

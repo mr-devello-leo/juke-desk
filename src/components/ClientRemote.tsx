@@ -16,6 +16,7 @@ import {
   Play,
   Plus,
   Radio,
+  RotateCcw,
   SkipForward,
   Trash2,
   User,
@@ -82,6 +83,7 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
 
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
   const [confirmClearQueue, setConfirmClearQueue] = useState(false);
+  const [requeueTrackId, setRequeueTrackId] = useState<string | null>(null);
 
   const nickname = nicknameOverride ?? initialNickname;
   const myTrackIdSet = useMemo(
@@ -156,6 +158,33 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
     await removeTrack(trackId);
     if (myTrackIdSet.has(trackId)) {
       setMyTrackIdsOverride(removeStoredMyTrackId(trackId));
+    }
+  };
+
+  const activeVideoIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (nowPlaying) ids.add(nowPlaying.video_id);
+    for (const track of queue) {
+      ids.add(track.video_id);
+    }
+    return ids;
+  }, [nowPlaying, queue]);
+
+  const handleRequeueTrack = async (trackId: string, videoId: string) => {
+    if (requeueTrackId) return;
+    setFormError(null);
+    setFormSuccess(null);
+    setRequeueTrackId(trackId);
+    try {
+      const insertedTrackId = await addTrack(videoId, nickname || "익명");
+      setMyTrackIdsOverride(addStoredMyTrackId(insertedTrackId));
+      setFormSuccess("선택한 곡을 대기열에 다시 추가했습니다.");
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : "곡 재신청에 실패했습니다."
+      );
+    } finally {
+      setRequeueTrackId(null);
     }
   };
 
@@ -256,13 +285,15 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
             {nickname ? nickname : "닉네임 설정"}
           </button>
 
-          <Link
-            href="/player"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500"
-          >
-            <Radio className="h-3.5 w-3.5" />
-            호스트 플레이어
-          </Link>
+          {isMaster && (
+            <Link
+              href="/player"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500"
+            >
+              <Radio className="h-3.5 w-3.5" />
+              호스트 플레이어
+            </Link>
+          )}
         </div>
       </header>
 
@@ -701,28 +732,61 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
             최근 재생 기록
           </h2>
           <ul className="space-y-1.5">
-            {history.map((track) => (
-              <li
-                key={track.id}
-                className="flex items-center justify-between gap-3 rounded-xl bg-zinc-900/30 px-3 py-2 text-xs text-zinc-400"
-              >
-                <div className="min-w-0 flex-1 truncate">
-                  <span className="text-zinc-300">{track.title}</span>
-                  <span className="ml-2 text-zinc-500">
-                    ({track.requested_by})
-                  </span>
-                </div>
-                <span
-                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                    track.status === "skipped"
-                      ? "bg-amber-500/15 text-amber-300"
-                      : "bg-zinc-800 text-zinc-400"
-                  }`}
+            {history.map((track) => {
+              const isAlreadyActive = activeVideoIds.has(track.video_id);
+              const isRequeuing = requeueTrackId === track.id;
+
+              return (
+                <li
+                  key={track.id}
+                  className="flex items-center justify-between gap-2 rounded-xl bg-zinc-900/30 px-3 py-2 text-xs text-zinc-400"
                 >
-                  {track.status === "skipped" ? "스킵됨" : "재생 완료"}
-                </span>
-              </li>
-            ))}
+                  <div className="min-w-0 flex-1 truncate">
+                    <span className="text-zinc-300">{track.title}</span>
+                    <span className="ml-2 text-zinc-500">
+                      ({track.requested_by})
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        track.status === "skipped"
+                          ? "bg-amber-500/15 text-amber-300"
+                          : "bg-zinc-800 text-zinc-400"
+                      }`}
+                    >
+                      {track.status === "skipped" ? "스킵됨" : "재생 완료"}
+                    </span>
+
+                    <button
+                      type="button"
+                      disabled={
+                        !isConfigured ||
+                        isAlreadyActive ||
+                        requeueTrackId !== null
+                      }
+                      onClick={() =>
+                        void handleRequeueTrack(track.id, track.video_id)
+                      }
+                      title={
+                        isAlreadyActive
+                          ? "이미 재생 중이거나 대기열에 있습니다"
+                          : "대기열에 다시 신청"
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-zinc-800/80 px-2 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-indigo-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {isRequeuing ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <RotateCcw className="h-3 w-3" />
+                      )}
+                      {isAlreadyActive ? "대기 중" : "다시 신청"}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}

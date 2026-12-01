@@ -95,15 +95,19 @@ export function HostPlayer() {
   const playerRef = useRef<YouTubePlayer | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const errorSkipTimerRef = useRef<number | null>(null);
+  const defaultErrorCountRef = useRef<number>(0);
 
   const bgmConfig = configOverride ?? storedConfig;
   const defaultTrack = resolveDefaultTrack(bgmConfig, autoPresetId);
   const isPlayingDefault = !nowPlaying && isDefaultBgmEnabled;
 
-  const updateBgmConfig = (next: DefaultBgmConfig) => {
+  const updateBgmConfig = (next: DefaultBgmConfig, resetErrorCount = true) => {
     saveStoredDefaultBgmConfig(next);
     setConfigOverride(next);
     setPlayerNotice(null);
+    if (resetErrorCount) {
+      defaultErrorCountRef.current = 0;
+    }
   };
 
   const requestWakeLock = useCallback(async () => {
@@ -194,6 +198,15 @@ export function HostPlayer() {
     }
   };
 
+  const handlePlayerStateChange: YouTubeProps["onStateChange"] = (
+    event: YouTubeEvent<number>
+  ) => {
+    if (event.data === 1) {
+      defaultErrorCountRef.current = 0;
+      setPlayerNotice(null);
+    }
+  };
+
   const handlePlayerError: YouTubeProps["onError"] = (
     event: YouTubeEvent<number>
   ) => {
@@ -204,16 +217,27 @@ export function HostPlayer() {
     }
 
     if (!nowPlaying) {
+      defaultErrorCountRef.current += 1;
+      if (defaultErrorCountRef.current >= PRESET_ORDER.length) {
+        setPlayerNotice(
+          `추천 BGM을 연속으로 재생하지 못했습니다 (YouTube Error ${code}). 네트워크 상태를 확인하거나 아래 추천 테마 버튼을 눌러 다시 시도해 주세요.`
+        );
+        return;
+      }
+
       const fallbackPresetId = getNextFallbackPresetId(defaultTrack.presetId);
       const fallbackTrack = RECOMMENDED_PRESETS[fallbackPresetId];
       setPlayerNotice(
         `기본 BGM을 재생할 수 없어 (Error ${code}) 2초 뒤 '${fallbackTrack.label}' 테마로 자동 전환합니다.`
       );
       errorSkipTimerRef.current = window.setTimeout(() => {
-        updateBgmConfig({
-          ...bgmConfig,
-          mode: fallbackPresetId,
-        });
+        updateBgmConfig(
+          {
+            ...bgmConfig,
+            mode: fallbackPresetId,
+          },
+          false
+        );
       }, 2000);
       return;
     }
@@ -406,6 +430,7 @@ export function HostPlayer() {
               videoId={defaultTrack.videoId}
               opts={youtubeOpts}
               onReady={handlePlayerReady}
+              onStateChange={handlePlayerStateChange}
               onEnd={handleTrackEnd}
               onError={handlePlayerError}
               className="h-full w-full"

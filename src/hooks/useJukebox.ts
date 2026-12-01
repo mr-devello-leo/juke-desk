@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getSupabaseClient,
   isSupabaseConfigured,
@@ -15,6 +15,10 @@ import type {
   VoteType,
   YoutubeMetadata,
 } from "@/types/jukebox";
+
+const REALTIME_FETCH_DEBOUNCE_MS = 150;
+const VOLUME_SYNC_DEBOUNCE_MS = 200;
+const HISTORY_LIMIT = 15;
 
 interface UseJukeboxResult {
   nowPlaying: TrackWithVotes | null;
@@ -49,6 +53,9 @@ export function useJukebox(userId: string): UseJukeboxResult {
   const [isLoading, setIsLoading] = useState<boolean>(isSupabaseConfigured);
   const [error, setError] = useState<string | null>(null);
 
+  const realtimeFetchTimerRef = useRef<number | null>(null);
+  const volumeSyncTimerRef = useRef<number | null>(null);
+
   const fetchAll = useCallback(async () => {
     const supabase = getSupabaseClient();
     if (!supabase) {
@@ -56,30 +63,60 @@ export function useJukebox(userId: string): UseJukeboxResult {
       return;
     }
 
-    const [tracksResult, votesResult, settingsResult] = await Promise.all([
+    const [activeResult, historyResult, settingsResult] = await Promise.all([
       supabase
         .from("tracks")
         .select("*")
-        .order("created_at", { ascending: true })
-        .limit(100),
-      supabase.from("votes").select("*"),
+        .in("status", ["playing", "queued"])
+        .order("created_at", { ascending: true }),
+      supabase
+        .from("tracks")
+        .select("*")
+        .in("status", ["played", "skipped"])
+        .order("created_at", { ascending: false })
+        .limit(HISTORY_LIMIT),
       supabase.from("player_settings").select("*").eq("id", 1).maybeSingle(),
     ]);
 
-    if (tracksResult.error) {
-      setError(`곡 목록을 불러오지 못했습니다: ${tracksResult.error.message}`);
+    if (activeResult.error) {
+      setError(`곡 목록을 불러오지 못했습니다: ${activeResult.error.message}`);
       setIsLoading(false);
       return;
     }
 
-    if (votesResult.error) {
-      setError(`투표 정보를 불러오지 못했습니다: ${votesResult.error.message}`);
+    if (historyResult.error) {
+      setError(
+        `재생 기록을 불러오지 못했습니다: ${historyResult.error.message}`
+      );
       setIsLoading(false);
       return;
     }
 
-    setTracks((tracksResult.data ?? []) as Track[]);
-    setVotes((votesResult.data ?? []) as Vote[]);
+    const activeTracks = (activeResult.data ?? []) as Track[];
+    const historyTracks = (historyResult.data ?? []) as Track[];
+    const mergedTracks = [...activeTracks, ...historyTracks];
+    const trackIds = mergedTracks.map((track) => track.id);
+
+    let nextVotes: Vote[] = [];
+    if (trackIds.length > 0) {
+      const votesResult = await supabase
+        .from("votes")
+        .select("*")
+        .in("track_id", trackIds);
+
+      if (votesResult.error) {
+        setError(
+          `투표 정보를 불러오지 못했습니다: ${votesResult.error.message}`
+        );
+        setIsLoading(false);
+        return;
+      }
+
+      nextVotes = (votesResult.data ?? []) as Vote[];
+    }
+
+    setTracks(mergedTracks);
+    setVotes(nextVotes);
 
     if (!settingsResult.error && settingsResult.data) {
       const settings = settingsResult.data as PlayerSettings;
@@ -90,6 +127,16 @@ export function useJukebox(userId: string): UseJukeboxResult {
     setError(null);
     setIsLoading(false);
   }, []);
+
+  const scheduleFetchAll = useCallback(() => {
+    if (realtimeFetchTimerRef.current !== null) {
+      window.clearTimeout(realtimeFetchTimerRef.current);
+    }
+    realtimeFetchTimerRef.current = window.setTimeout(() => {
+      realtimeFetchTimerRef.current = null;
+      void fetchAll();
+    }, REALTIME_FETCH_DEBOUNCE_MS);
+  }, [fetchAll]);
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -112,14 +159,14 @@ export function useJukebox(userId: string): UseJukeboxResult {
         "postgres_changes",
         { event: "*", schema: "public", table: "tracks" },
         () => {
-          void fetchAll();
+          scheduleFetchAll();
         }
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "votes" },
         () => {
-          void fetchAll();
+          scheduleFetchAll();
         }
       )
       .on(
@@ -137,11 +184,34 @@ export function useJukebox(userId: string): UseJukeboxResult {
       )
       .subscribe();
 
+    const handleOnline = () => {
+      scheduleFetchAll();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        scheduleFetchAll();
+      }
+    };
+
+    window.addEventListener("online", handleOnline);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
     return () => {
       window.clearTimeout(initialTimer);
+      if (realtimeFetchTimerRef.current !== null) {
+        window.clearTimeout(realtimeFetchTimerRef.current);
+        realtimeFetchTimerRef.current = null;
+      }
+      if (volumeSyncTimerRef.current !== null) {
+        window.clearTimeout(volumeSyncTimerRef.current);
+        volumeSyncTimerRef.current = null;
+      }
+      window.removeEventListener("online", handleOnline);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       void supabase.removeChannel(channel);
     };
-  }, [fetchAll]);
+  }, [fetchAll, scheduleFetchAll]);
 
   const enrichedTracks = useMemo<TrackWithVotes[]>(() => {
     const votesByTrack = new Map<string, Vote[]>();
@@ -184,7 +254,10 @@ export function useJukebox(userId: string): UseJukeboxResult {
   );
 
   const queue = useMemo(
-    () => enrichedTracks.filter((track) => track.status === "queued"),
+    () =>
+      enrichedTracks
+        .filter((track) => track.status === "queued")
+        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)),
     [enrichedTracks]
   );
 
@@ -194,8 +267,8 @@ export function useJukebox(userId: string): UseJukeboxResult {
         .filter(
           (track) => track.status === "played" || track.status === "skipped"
         )
-        .reverse()
-        .slice(0, 15),
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+        .slice(0, HISTORY_LIMIT),
     [enrichedTracks]
   );
 
@@ -249,6 +322,22 @@ export function useJukebox(userId: string): UseJukeboxResult {
       const videoId = extractYoutubeVideoId(url);
       if (!videoId) {
         throw new Error("올바른 유튜브 링크 또는 영상 ID를 입력해 주세요.");
+      }
+
+      const { data: duplicateRows } = await supabase
+        .from("tracks")
+        .select("id, status")
+        .eq("video_id", videoId)
+        .in("status", ["playing", "queued"])
+        .limit(1);
+
+      if ((duplicateRows?.length ?? 0) > 0) {
+        const isPlayingNow = duplicateRows?.[0]?.status === "playing";
+        throw new Error(
+          isPlayingNow
+            ? "이미 현재 재생 중인 곡입니다."
+            : "이미 대기열에 등록되어 있는 곡입니다."
+        );
       }
 
       const response = await fetch(
@@ -402,14 +491,12 @@ export function useJukebox(userId: string): UseJukeboxResult {
       });
 
       setTracks((prev) =>
-        prev
-          .map((track) => {
-            const nextCreatedAt = nextCreatedAtById.get(track.id);
-            return nextCreatedAt
-              ? { ...track, created_at: nextCreatedAt }
-              : track;
-          })
-          .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+        prev.map((track) => {
+          const nextCreatedAt = nextCreatedAtById.get(track.id);
+          return nextCreatedAt
+            ? { ...track, created_at: nextCreatedAt }
+            : track;
+        })
       );
 
       await Promise.all(
@@ -446,17 +533,29 @@ export function useJukebox(userId: string): UseJukeboxResult {
     const supabase = getSupabaseClient();
     if (!supabase) return;
 
-    await supabase.from("player_settings").upsert({
-      id: 1,
-      volume: clamped,
-      is_muted: nextMuted,
-      updated_at: new Date().toISOString(),
-    });
+    if (volumeSyncTimerRef.current !== null) {
+      window.clearTimeout(volumeSyncTimerRef.current);
+    }
+
+    volumeSyncTimerRef.current = window.setTimeout(() => {
+      volumeSyncTimerRef.current = null;
+      void supabase.from("player_settings").upsert({
+        id: 1,
+        volume: clamped,
+        is_muted: nextMuted,
+        updated_at: new Date().toISOString(),
+      });
+    }, VOLUME_SYNC_DEBOUNCE_MS);
   }, []);
 
   const toggleMute = useCallback(async () => {
     const nextMuted = !isMuted;
     setIsMutedState(nextMuted);
+
+    if (volumeSyncTimerRef.current !== null) {
+      window.clearTimeout(volumeSyncTimerRef.current);
+      volumeSyncTimerRef.current = null;
+    }
 
     const supabase = getSupabaseClient();
     if (!supabase) return;
