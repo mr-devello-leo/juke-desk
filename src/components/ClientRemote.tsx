@@ -25,14 +25,19 @@ import {
   Trash2,
   Trophy,
   User,
+  Video,
+  VideoOff,
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { NowPlayingVideo } from "@/components/NowPlayingVideo";
 import { SetupGuideBanner } from "@/components/SetupGuideBanner";
 import { useJukebox } from "@/hooks/useJukebox";
 import {
+  getAutoRecommendedPresetId,
   PRESET_ORDER,
   RECOMMENDED_PRESETS,
+  resolveDefaultTrack,
   type DefaultPresetId,
 } from "@/lib/defaultTrack";
 import {
@@ -73,6 +78,17 @@ function useClientIdentity() {
   return { userId, initialNickname, initialMyTrackIds };
 }
 
+function useAutoRecommendedPresetId(): Exclude<
+  DefaultPresetId,
+  "auto" | "custom"
+> {
+  return useSyncExternalStore(
+    emptySubscribe,
+    () => getAutoRecommendedPresetId(new Date()),
+    () => "jazz"
+  );
+}
+
 interface ClientRemoteProps {
   isMaster?: boolean;
 }
@@ -99,6 +115,8 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
   const [bottomTab, setBottomTab] = useState<"history" | "hallOfFame">(
     "history"
   );
+  const [showVideo, setShowVideo] = useState(false);
+  const autoPresetId = useAutoRecommendedPresetId();
 
   const nickname = nicknameOverride ?? initialNickname;
   const myTrackIdSet = useMemo(
@@ -293,6 +311,11 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
     ? Math.min(100, Math.round((nowPlaying.skipCount / skipThreshold) * 100))
     : 0;
 
+  const currentDefaultTrack =
+    bgmMode !== "custom"
+      ? resolveDefaultTrack({ mode: bgmMode, customTrack: null }, autoPresetId)
+      : null;
+
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-10">
       {/* Header */}
@@ -410,32 +433,58 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
           </div>
         ) : nowPlaying ? (
           <div className="space-y-4">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-              <div className="relative aspect-video w-full shrink-0 overflow-hidden rounded-2xl bg-zinc-950 sm:w-48">
+            {/* Top Stage: Full-width Thumbnail or YouTube Video */}
+            {showVideo ? (
+              <NowPlayingVideo
+                key={nowPlaying.id}
+                videoId={nowPlaying.video_id}
+                title={nowPlaying.title}
+                startedAt={nowPlaying.started_at}
+                onClose={() => setShowVideo(false)}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowVideo(true)}
+                aria-label="유튜브 영상 보기"
+                className="group relative block aspect-video w-full overflow-hidden rounded-2xl border border-zinc-800/80 bg-zinc-950 text-left"
+              >
                 <Image
                   src={nowPlaying.thumbnail_url}
                   alt={nowPlaying.title}
                   fill
-                  sizes="(max-width: 640px) 100vw, 192px"
-                  className="object-cover"
+                  sizes="(max-width: 768px) 100vw, 720px"
+                  className="object-cover transition duration-300 group-hover:scale-[1.02] group-hover:brightness-75"
                 />
-              </div>
+                <span className="absolute inset-0 flex items-center justify-center bg-black/20 transition group-hover:bg-black/40">
+                  <span className="inline-flex items-center gap-2 rounded-full bg-zinc-950/80 px-4 py-2 text-xs font-semibold text-white shadow-lg ring-1 ring-white/15 backdrop-blur-xs transition group-hover:scale-105 group-hover:bg-indigo-600/90">
+                    <Play className="h-4 w-4 fill-current" />
+                    영상 보기
+                  </span>
+                </span>
+              </button>
+            )}
 
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <h2 className="line-clamp-2 text-lg font-bold text-white">
+            {/* Bottom Info & Actions */}
+            <div className="space-y-3">
+              <div className="min-w-0 space-y-1.5">
+                <h2 className="line-clamp-2 text-lg font-bold leading-snug text-white sm:text-xl">
                   {nowPlaying.title}
                 </h2>
-                {nowPlaying.author_name && (
-                  <p className="truncate text-sm text-zinc-400">
-                    {nowPlaying.author_name}
-                  </p>
-                )}
-                <p className="text-xs text-zinc-500">
-                  신청자:{" "}
-                  <span className="font-medium text-zinc-300">
-                    {nowPlaying.requested_by}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-400 sm:text-sm">
+                  {nowPlaying.author_name && (
+                    <span className="truncate">{nowPlaying.author_name}</span>
+                  )}
+                  {nowPlaying.author_name && (
+                    <span className="text-zinc-600">·</span>
+                  )}
+                  <span className="text-zinc-500">
+                    신청자:{" "}
+                    <span className="font-medium text-zinc-300">
+                      {nowPlaying.requested_by}
+                    </span>
                   </span>
-                </p>
+                </div>
 
                 {nowPlaying.message && (
                   <p className="mt-1 inline-flex items-start gap-1.5 rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-3 py-1.5 text-xs leading-relaxed text-indigo-200">
@@ -443,60 +492,82 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
                     <span>{nowPlaying.message}</span>
                   </p>
                 )}
+              </div>
 
-                <div className="flex flex-wrap items-center gap-2 pt-2">
-                  <button
-                    type="button"
-                    disabled={!isConfigured}
-                    onClick={() => void toggleVote(nowPlaying.id, "like")}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                      nowPlaying.likedByMe
-                        ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
-                        : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!isConfigured}
+                  onClick={() => void toggleVote(nowPlaying.id, "like")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    nowPlaying.likedByMe
+                      ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
+                      : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                  }`}
+                >
+                  <Heart
+                    className={`h-4 w-4 ${
+                      nowPlaying.likedByMe ? "fill-rose-400 text-rose-400" : ""
                     }`}
-                  >
-                    <Heart
-                      className={`h-4 w-4 ${
-                        nowPlaying.likedByMe ? "fill-rose-400 text-rose-400" : ""
-                      }`}
-                    />
-                    좋아요 {nowPlaying.likeCount}
-                  </button>
+                  />
+                  좋아요 {nowPlaying.likeCount}
+                </button>
 
-                  <button
-                    type="button"
-                    disabled={!isConfigured}
-                    onClick={() => void toggleVote(nowPlaying.id, "skip")}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
-                      nowPlaying.skippedByMe
-                        ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
-                        : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
-                    }`}
-                  >
-                    <SkipForward className="h-4 w-4" />
-                    스킵 투표 ({nowPlaying.skipCount}/{skipThreshold})
-                  </button>
+                <button
+                  type="button"
+                  disabled={!isConfigured}
+                  onClick={() => void toggleVote(nowPlaying.id, "skip")}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    nowPlaying.skippedByMe
+                      ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
+                      : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                  }`}
+                >
+                  <SkipForward className="h-4 w-4" />
+                  스킵 투표 ({nowPlaying.skipCount}/{skipThreshold})
+                </button>
 
-                  {isMaster && (
-                    <button
-                      type="button"
-                      disabled={!isConfigured || pendingActionId !== null}
-                      onClick={() =>
-                        void runMasterAction("force-skip", () =>
-                          advanceToNextTrack(nowPlaying.id, "skipped")
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {pendingActionId === "force-skip" ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <FastForward className="h-4 w-4" />
-                      )}
-                      {queue.length > 0 ? "다음 곡 바로 재생" : "즉시 스킵"}
-                    </button>
+                <button
+                  type="button"
+                  onClick={() => setShowVideo((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    showVideo
+                      ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40 hover:bg-indigo-500/30"
+                      : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                  }`}
+                >
+                  {showVideo ? (
+                    <>
+                      <VideoOff className="h-4 w-4" />
+                      영상 닫기
+                    </>
+                  ) : (
+                    <>
+                      <Video className="h-4 w-4" />
+                      영상 보기
+                    </>
                   )}
-                </div>
+                </button>
+
+                {isMaster && (
+                  <button
+                    type="button"
+                    disabled={!isConfigured || pendingActionId !== null}
+                    onClick={() =>
+                      void runMasterAction("force-skip", () =>
+                        advanceToNextTrack(nowPlaying.id, "skipped")
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {pendingActionId === "force-skip" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <FastForward className="h-4 w-4" />
+                    )}
+                    {queue.length > 0 ? "다음 곡 바로 재생" : "즉시 스킵"}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -516,14 +587,55 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
             )}
           </div>
         ) : (
-          <div className="py-8 text-center">
-            <p className="text-sm font-medium text-zinc-200">
-              현재 시즌·시간대 추천 BGM이 재생 중입니다.
-            </p>
-            <p className="mt-1 text-xs text-zinc-500">
-              아래에서 유튜브 링크를 신청하면 추천 BGM에서 신청곡으로 바로
-              전환됩니다!
-            </p>
+          <div className="space-y-4">
+            {showVideo && currentDefaultTrack && (
+              <NowPlayingVideo
+                key={`default-${currentDefaultTrack.videoId}`}
+                videoId={currentDefaultTrack.videoId}
+                title={currentDefaultTrack.title}
+                onClose={() => setShowVideo(false)}
+              />
+            )}
+
+            <div className="flex flex-col items-center justify-center gap-2 py-4 text-center">
+              <p className="text-sm font-medium text-zinc-200">
+                {currentDefaultTrack
+                  ? `현재 추천 BGM · ${currentDefaultTrack.label} 재생 중`
+                  : "현재 시즌·시간대 추천 BGM이 재생 중입니다."}
+              </p>
+              {currentDefaultTrack && (
+                <p className="max-w-md truncate text-xs text-zinc-400">
+                  {currentDefaultTrack.title}
+                </p>
+              )}
+              <p className="text-xs text-zinc-500">
+                아래에서 유튜브 링크를 신청하면 추천 BGM에서 신청곡으로 바로
+                전환됩니다!
+              </p>
+              {currentDefaultTrack && (
+                <button
+                  type="button"
+                  onClick={() => setShowVideo((prev) => !prev)}
+                  className={`mt-2 inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    showVideo
+                      ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40 hover:bg-indigo-500/30"
+                      : "bg-zinc-800 text-zinc-200 hover:bg-zinc-700"
+                  }`}
+                >
+                  {showVideo ? (
+                    <>
+                      <VideoOff className="h-4 w-4" />
+                      BGM 영상 닫기
+                    </>
+                  ) : (
+                    <>
+                      <Video className="h-4 w-4" />
+                      BGM 영상 보기
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>

@@ -102,3 +102,7 @@ export function isAutoMixPlaylistId(playlistId: string): boolean {
 export function getYoutubeThumbnailUrl(videoId: string): string {
   return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 }
+
+export function getYoutubeWatchUrl(videoId: string): string {
+  return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+}
