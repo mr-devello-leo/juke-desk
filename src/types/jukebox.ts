@@ -9,6 +9,7 @@ export interface Track {
   author_name: string;
   thumbnail_url: string;
   requested_by: string;
+  requested_by_user_id?: string | null;
   message: string | null;
   status: TrackStatus;
   created_at: string;

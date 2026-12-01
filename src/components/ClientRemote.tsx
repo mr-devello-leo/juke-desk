@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -91,9 +91,13 @@ function useAutoRecommendedPresetId(): Exclude<
 
 interface ClientRemoteProps {
   isMaster?: boolean;
+  masterKey?: string;
 }
 
-export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
+export function ClientRemote({
+  isMaster = false,
+  masterKey,
+}: ClientRemoteProps) {
   const { userId, initialNickname, initialMyTrackIds } = useClientIdentity();
   const [nicknameOverride, setNicknameOverride] = useState<string | null>(null);
   const [myTrackIdsOverride, setMyTrackIdsOverride] = useState<string[] | null>(
@@ -147,7 +151,17 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
     updateVolume,
     toggleMute,
     updateBgmMode,
-  } = useJukebox(userId);
+  } = useJukebox(userId, masterKey);
+
+  useEffect(() => {
+    if (isMaster && masterKey && typeof window !== "undefined") {
+      try {
+        window.sessionStorage.setItem("jukedesk_master_key", masterKey);
+      } catch {
+        // private browsing 등 storage 제한 무시
+      }
+    }
+  }, [isMaster, masterKey]);
 
   const handleSaveNickname = (event: FormEvent) => {
     event.preventDefault();
@@ -555,7 +569,7 @@ export function ClientRemote({ isMaster = false }: ClientRemoteProps) {
                     disabled={!isConfigured || pendingActionId !== null}
                     onClick={() =>
                       void runMasterAction("force-skip", () =>
-                        advanceToNextTrack(nowPlaying.id, "skipped")
+                        advanceToNextTrack(nowPlaying.id, "skipped", "force-skip")
                       )
                     }
                     className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-bold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"

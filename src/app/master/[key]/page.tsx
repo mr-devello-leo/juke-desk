@@ -1,8 +1,8 @@
-import { timingSafeEqual } from "crypto";
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ClientRemote } from "@/components/ClientRemote";
+import { isValidMasterKey } from "@/lib/server/auth";
 
 export const metadata: Metadata = {
   title: "JukeDesk Master Remote",
@@ -11,25 +11,6 @@ export const metadata: Metadata = {
     follow: false,
   },
 };
-
-const DEFAULT_MASTER_KEY = "juke-master-2026";
-
-function isValidMasterKey(candidate: string): boolean {
-  const expected = (
-    process.env.MASTER_SECRET_KEY ?? DEFAULT_MASTER_KEY
-  ).trim();
-  if (!expected || !candidate) {
-    return false;
-  }
-
-  const candidateBuffer = Buffer.from(candidate);
-  const expectedBuffer = Buffer.from(expected);
-  if (candidateBuffer.length !== expectedBuffer.length) {
-    return false;
-  }
-
-  return timingSafeEqual(candidateBuffer, expectedBuffer);
-}
 
 async function MasterGate({
   params,
@@ -43,7 +24,7 @@ async function MasterGate({
     notFound();
   }
 
-  return <ClientRemote isMaster />;
+  return <ClientRemote isMaster masterKey={decodedKey} />;
 }
 
 export default function MasterRemotePage({

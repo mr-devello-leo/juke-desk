@@ -9,6 +9,7 @@ create table if not exists public.tracks (
   author_name text not null default '',
   thumbnail_url text not null,
   requested_by text not null,
+  requested_by_user_id text,
   message text,
   status text not null default 'queued'
     check (status in ('queued', 'playing', 'played', 'skipped')),
@@ -42,6 +43,9 @@ create table if not exists public.player_settings (
 );
 
 alter table public.tracks
+  add column if not exists requested_by_user_id text;
+
+alter table public.tracks
   add column if not exists message text;
 
 alter table public.player_settings
@@ -52,7 +56,8 @@ values (1, 70, false, 'auto')
 on conflict (id) do nothing;
 
 -- 4. RLS(Row Level Security) 설정
--- 사내 MVP용으로 익명 키(anon) 접근을 허용합니다.
+-- 브라우저는 anon 키로 읽기(SELECT) 및 Realtime 구독만 허용합니다.
+-- 모든 쓰기(INSERT/UPDATE/DELETE)는 Next.js 서버 API Route(SUPABASE_SERVICE_ROLE_KEY)를 통해서만 수행됩니다.
 alter table public.tracks enable row level security;
 alter table public.votes enable row level security;
 alter table public.player_settings enable row level security;
@@ -62,40 +67,22 @@ create policy "Allow public read tracks"
   on public.tracks for select using (true);
 
 drop policy if exists "Allow public insert tracks" on public.tracks;
-create policy "Allow public insert tracks"
-  on public.tracks for insert with check (true);
-
 drop policy if exists "Allow public update tracks" on public.tracks;
-create policy "Allow public update tracks"
-  on public.tracks for update using (true) with check (true);
-
 drop policy if exists "Allow public delete tracks" on public.tracks;
-create policy "Allow public delete tracks"
-  on public.tracks for delete using (true);
 
 drop policy if exists "Allow public read votes" on public.votes;
 create policy "Allow public read votes"
   on public.votes for select using (true);
 
 drop policy if exists "Allow public insert votes" on public.votes;
-create policy "Allow public insert votes"
-  on public.votes for insert with check (true);
-
 drop policy if exists "Allow public delete votes" on public.votes;
-create policy "Allow public delete votes"
-  on public.votes for delete using (true);
 
 drop policy if exists "Allow public read player_settings" on public.player_settings;
 create policy "Allow public read player_settings"
   on public.player_settings for select using (true);
 
 drop policy if exists "Allow public insert player_settings" on public.player_settings;
-create policy "Allow public insert player_settings"
-  on public.player_settings for insert with check (true);
-
 drop policy if exists "Allow public update player_settings" on public.player_settings;
-create policy "Allow public update player_settings"
-  on public.player_settings for update using (true) with check (true);
 
 -- 5. Supabase Realtime 활성화 (Host와 Client 간 즉시 동기화)
 do $$

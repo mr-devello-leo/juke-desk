@@ -48,18 +48,28 @@ src/
 │   ├── page.tsx                       # 팀원용 리모컨 (/)
 │   ├── player/page.tsx                # 호스트 플레이어 (/player)
 │   ├── master/[key]/page.tsx          # 마스터 리모컨 (/master/[key])
-│   └── api/youtube/
-│       ├── oembed/route.ts            # 단일 영상 메타데이터 & 임베드 가능 여부 확인
-│       └── playlist/route.ts          # YouTube 공개 재생목록 XML 파싱 (최대 15곡)
+│   └── api/
+│       ├── jukebox/                   # 서버 전용 쓰기·마스터 권한 검증 API
+│       │   ├── tracks/                # 곡 신청, 대기열 비우기/삭제/순서변경/바로재생/다음곡 전환
+│       │   ├── playlist/route.ts      # 마스터 전용 재생목록 일괄 담기
+│       │   ├── votes/route.ts         # 좋아요/스킵 투표 토글 및 자동 스킵
+│       │   └── settings/route.ts      # 볼륨/음소거/BGM 테마 변경
+│       └── youtube/
+│           ├── oembed/route.ts        # 단일 영상 메타데이터 & 임베드 가능 여부 확인
+│           └── playlist/route.ts      # YouTube 공개 재생목록 XML 파싱 (최대 15곡)
 ├── components/
 │   ├── ClientRemote.tsx               # 리모컨 / 마스터 리모컨 UI
 │   ├── HostPlayer.tsx                 # 호스트 플레이어 UI
 │   ├── NowPlayingVideo.tsx            # 리모컨 인라인 YouTube 영상 플레이어 (음소거/싱크)
 │   └── SetupGuideBanner.tsx           # Supabase 미설정 시 안내 배너
 ├── hooks/
-│   └── useJukebox.ts                  # Supabase 조회·변경 및 Realtime 구독 훅
+│   └── useJukebox.ts                  # Supabase 읽기·Realtime 구독 및 서버 API 연동 훅
 ├── lib/
-│   ├── supabase.ts                    # Supabase 클라이언트 초기화
+│   ├── server/
+│   │   ├── auth.ts                    # 마스터 키 검증 (timingSafeEqual, fallback 없음)
+│   │   ├── supabaseAdmin.ts           # 서버 전용 Supabase Admin 클라이언트
+│   │   └── jukeboxService.ts          # 서버 공용 YouTube 조회 및 다음 곡 전환 로직
+│   ├── supabase.ts                    # 클라이언트용 Supabase 읽기/Realtime 초기화
 │   ├── youtube.ts                     # YouTube URL/ID 파싱 및 유틸리티
 │   ├── defaultTrack.ts                # 시즌·시간대별 추천 BGM 프리셋
 │   └── user.ts                        # 로컬 익명 사용자 ID / 닉네임 / 내 신청곡 저장
@@ -94,11 +104,14 @@ yarn install
 NEXT_PUBLIC_SUPABASE_URL=https://your-project-id.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-public-key
 
+# 서버 전용 Supabase Service Role 키 (절대 NEXT_PUBLIC_ 접두사를 붙이지 마세요)
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+
 # 스킵 투표 기준 표 수 (선택, 기본값: 3)
 NEXT_PUBLIC_SKIP_THRESHOLD=3
 
 # 마스터 리모컨 비밀 경로 키 (/master/<MASTER_SECRET_KEY>)
-# 배포 환경에서는 반드시 추측하기 어려운 랜덤 문자열로 설정하세요.
+# 미설정 시 마스터 페이지는 자동으로 404 차단됩니다.
 MASTER_SECRET_KEY=replace-with-strong-random-secret
 ```
 
@@ -122,10 +135,11 @@ yarn dev
 
 ---
 
-## 보안 및 운영 시 참고사항
+## 보안 아키텍처 및 운영 참고사항
 
-- **마스터 키(`MASTER_SECRET_KEY`) 필수 변경**: 로컬 테스트 편의를 위해 코드에 기본 fallback 키가 존재하므로, 실제 배포 시에는 반드시 `MASTER_SECRET_KEY` 환경 변수를 추측 불가능한 문자열로 설정해야 합니다.
-- **사내·팀 전용 익명 RLS 정책**: 로그인 없이 누구나 빠르게 노래를 신청할 수 있도록 `supabase/schema.sql`은 `anon` 키 기준의 공개 읽기/쓰기 RLS 정책을 사용합니다. 사내·소규모 팀 내부 링크로 운영하는 것을 권장하며, 불특정 다수 대상 서비스로 확장할 경우 Supabase Auth 기반 인증 및 서버 측 권한 검증을 추가하세요.
+- **읽기 전용 RLS + 서버 쓰기 분리**: 브라우저는 `NEXT_PUBLIC_SUPABASE_ANON_KEY`로 조회(`SELECT`)와 Realtime 구독만 수행할 수 있으며, 모든 쓰기 작업(`INSERT / UPDATE / DELETE`)은 Next.js 서버 API Route가 `SUPABASE_SERVICE_ROLE_KEY`로 검증 후 실행합니다.
+- **마스터 키 기본값 없음**: `MASTER_SECRET_KEY` 환경 변수가 설정되지 않으면 `/master/[key]` 접근과 모든 마스터 전용 API(강제 스킵, 대기열 비우기, 순서 변경, 즉시 재생, 재생목록 일괄 담기)가 차단됩니다.
+- **신청자 본인 검증**: 대기열 개별 삭제 시 서버가 `requested_by_user_id`를 대조하여 본인이 신청한 곡 또는 마스터 요청만 삭제를 허용합니다.
 - **YouTube API 키 불필요**: YouTube oEmbed 엔드포인트와 공개 재생목록 RSS 피드를 사용하므로 별도의 YouTube Data API 키 발급 없이 동작합니다.
 
 ---

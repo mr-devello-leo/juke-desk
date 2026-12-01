@@ -77,7 +77,23 @@ function useRemoteOrigin(): string {
   );
 }
 
+function useSessionMasterKey(): string | undefined {
+  const key = useSyncExternalStore(
+    emptySubscribe,
+    () => {
+      try {
+        return window.sessionStorage.getItem("jukedesk_master_key") ?? "";
+      } catch {
+        return "";
+      }
+    },
+    () => ""
+  );
+  return key || undefined;
+}
+
 export function HostPlayer() {
+  const sessionMasterKey = useSessionMasterKey();
   const {
     nowPlaying,
     queue,
@@ -88,7 +104,7 @@ export function HostPlayer() {
     isConfigured,
     advanceToNextTrack,
     updateBgmMode,
-  } = useJukebox("host-player");
+  } = useJukebox("host-player", sessionMasterKey);
 
   const storedConfig = useStoredDefaultBgmConfig();
   const autoPresetId = useAutoRecommendedPresetId();
@@ -212,7 +228,7 @@ export function HostPlayer() {
     setPlayerNotice(null);
 
     if (nowPlaying) {
-      void advanceToNextTrack(nowPlaying.id, "played");
+      void advanceToNextTrack(nowPlaying.id, "played", "ended");
       return;
     }
 
@@ -274,7 +290,7 @@ export function HostPlayer() {
     const failedTrackId = nowPlaying.id;
     errorSkipTimerRef.current = window.setTimeout(() => {
       setPlayerNotice(null);
-      void advanceToNextTrack(failedTrackId, "skipped");
+      void advanceToNextTrack(failedTrackId, "skipped", "error");
     }, 2000);
   };
 
@@ -556,9 +572,18 @@ export function HostPlayer() {
             <button
               type="button"
               disabled={!nowPlaying}
-              onClick={() =>
-                nowPlaying && void advanceToNextTrack(nowPlaying.id, "skipped")
-              }
+              onClick={() => {
+                if (!nowPlaying) return;
+                void advanceToNextTrack(
+                  nowPlaying.id,
+                  "skipped",
+                  "force-skip"
+                ).catch(() => {
+                  setPlayerNotice(
+                    "강제 스킵은 마스터 리모컨(/master/...)에서 이동한 기기에서만 사용할 수 있습니다."
+                  );
+                });
+              }}
               className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-zinc-800 px-3 py-2.5 text-xs font-semibold whitespace-nowrap text-zinc-100 transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40 sm:px-4"
             >
               <SkipForward className="h-4 w-4 shrink-0" />

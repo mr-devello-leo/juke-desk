@@ -7,7 +7,6 @@ import {
   isSupabaseConfigured,
   SKIP_THRESHOLD,
 } from "@/lib/supabase";
-import { extractYoutubeVideoId } from "@/lib/youtube";
 import type {
   PlayerSettings,
   TopLikedTrack,
@@ -15,15 +14,14 @@ import type {
   TrackWithVotes,
   Vote,
   VoteType,
-  YoutubeMetadata,
-  YoutubePlaylistResponse,
 } from "@/types/jukebox";
 
 const REALTIME_FETCH_DEBOUNCE_MS = 150;
 const VOLUME_SYNC_DEBOUNCE_MS = 200;
 const HISTORY_LIMIT = 15;
 const TOP_LIKED_LIMIT = 10;
-const MAX_MESSAGE_LENGTH = 60;
+
+export type AdvanceReason = "ended" | "error" | "force-skip";
 
 function parseBgmMode(raw?: string | null): DefaultPresetId {
   if (
@@ -68,7 +66,8 @@ interface UseJukeboxResult {
   toggleVote: (trackId: string, type: VoteType) => Promise<void>;
   advanceToNextTrack: (
     currentTrackId: string | null,
-    finishStatus?: "played" | "skipped"
+    finishStatus?: "played" | "skipped",
+    reason?: AdvanceReason
   ) => Promise<void>;
   playTrackNow: (trackId: string) => Promise<void>;
   reorderQueue: (orderedTrackIds: string[]) => Promise<void>;
@@ -80,7 +79,10 @@ interface UseJukeboxResult {
   refresh: () => Promise<void>;
 }
 
-export function useJukebox(userId: string): UseJukeboxResult {
+export function useJukebox(
+  userId: string,
+  masterKey?: string
+): UseJukeboxResult {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [votes, setVotes] = useState<Vote[]>([]);
   const [topLikedTracks, setTopLikedTracks] = useState<TopLikedTrack[]>([]);
@@ -92,6 +94,41 @@ export function useJukebox(userId: string): UseJukeboxResult {
 
   const realtimeFetchTimerRef = useRef<number | null>(null);
   const volumeSyncTimerRef = useRef<number | null>(null);
+
+  const apiRequest = useCallback(
+    async <T = { ok: boolean }>(
+      path: string,
+      init: { method: string; body?: unknown }
+    ): Promise<T> => {
+      const headers: Record<string, string> = {};
+      if (init.body !== undefined) {
+        headers["Content-Type"] = "application/json";
+      }
+      if (userId) {
+        headers["x-user-id"] = userId;
+      }
+      if (masterKey) {
+        headers["x-master-key"] = masterKey;
+      }
+
+      const response = await fetch(path, {
+        method: init.method,
+        headers,
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      });
+
+      const data = (await response.json().catch(() => null)) as
+        | (T & { error?: string })
+        | null;
+
+      if (!response.ok) {
+        throw new Error(data?.error ?? "요청을 처리하지 못했습니다.");
+      }
+
+      return (data ?? { ok: true }) as T;
+    },
+    [userId, masterKey]
+  );
 
   const fetchAll = useCallback(async () => {
     const supabase = getSupabaseClient();
@@ -136,7 +173,6 @@ export function useJukebox(userId: string): UseJukeboxResult {
     const mergedTracks = [...activeTracks, ...historyTracks];
     const trackIds = mergedTracks.map((track) => track.id);
 
-    // 인기곡 집계용 상위 track_id 추출
     const likeCountsByTrackId = new Map<string, number>();
     if (!allLikeVotesResult.error && allLikeVotesResult.data) {
       for (const row of allLikeVotesResult.data as Array<{ track_id: string }>) {
@@ -159,7 +195,9 @@ export function useJukebox(userId: string): UseJukeboxResult {
       topTrackIds.length > 0
         ? supabase
             .from("tracks")
-            .select("id, video_id, title, author_name, thumbnail_url, requested_by, created_at")
+            .select(
+              "id, video_id, title, author_name, thumbnail_url, requested_by, created_at"
+            )
             .in("id", topTrackIds)
         : Promise.resolve({ data: [], error: null }),
     ]);
@@ -172,7 +210,6 @@ export function useJukebox(userId: string): UseJukeboxResult {
       return;
     }
 
-    // video_id 기준으로 좋아요 수 합산 (같은 노래 중복 신청 시 통합 집계)
     if (!topTracksResult.error && topTracksResult.data) {
       const aggregated = new Map<
         string,
@@ -398,321 +435,120 @@ export function useJukebox(userId: string): UseJukeboxResult {
   const advanceToNextTrack = useCallback(
     async (
       currentTrackId: string | null,
-      finishStatus: "played" | "skipped" = "played"
+      finishStatus: "played" | "skipped" = "played",
+      reason: AdvanceReason = "force-skip"
     ) => {
-      const supabase = getSupabaseClient();
-      if (!supabase) return;
-
-      if (currentTrackId) {
-        await supabase
-          .from("tracks")
-          .update({ status: finishStatus })
-          .eq("id", currentTrackId)
-          .eq("status", "playing");
-      }
-
-      const { data: nextCandidates } = await supabase
-        .from("tracks")
-        .select("id")
-        .eq("status", "queued")
-        .order("created_at", { ascending: true })
-        .limit(1);
-
-      const nextTrack = nextCandidates?.[0];
-      if (nextTrack) {
-        await supabase
-          .from("tracks")
-          .update({
-            status: "playing",
-            started_at: new Date().toISOString(),
-          })
-          .eq("id", nextTrack.id)
-          .eq("status", "queued");
-      }
-
+      if (!isSupabaseConfigured) return;
+      await apiRequest("/api/jukebox/tracks/advance", {
+        method: "POST",
+        body: { currentTrackId, finishStatus, reason },
+      });
       await fetchAll();
     },
-    [fetchAll]
+    [apiRequest, fetchAll]
   );
 
   const addTrack = useCallback(
     async (url: string, requestedBy: string, message?: string) => {
-      const supabase = getSupabaseClient();
-      if (!supabase) {
+      if (!isSupabaseConfigured) {
         throw new Error("Supabase 환경 변수가 설정되지 않았습니다.");
       }
 
-      const videoId = extractYoutubeVideoId(url);
-      if (!videoId) {
-        throw new Error("올바른 유튜브 링크 또는 영상 ID를 입력해 주세요.");
-      }
-
-      const { data: duplicateRows } = await supabase
-        .from("tracks")
-        .select("id, status")
-        .eq("video_id", videoId)
-        .in("status", ["playing", "queued"])
-        .limit(1);
-
-      if ((duplicateRows?.length ?? 0) > 0) {
-        const isPlayingNow = duplicateRows?.[0]?.status === "playing";
-        throw new Error(
-          isPlayingNow
-            ? "이미 현재 재생 중인 곡입니다."
-            : "이미 대기열에 등록되어 있는 곡입니다."
-        );
-      }
-
-      const response = await fetch(
-        `/api/youtube/oembed?videoId=${encodeURIComponent(videoId)}`
-      );
-      if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        throw new Error(
-          body?.error ?? "유튜브 영상 정보를 가져오지 못했습니다."
-        );
-      }
-
-      const metadata = (await response.json()) as YoutubeMetadata;
-
-      const { data: playingRows } = await supabase
-        .from("tracks")
-        .select("id")
-        .eq("status", "playing")
-        .limit(1);
-
-      const hasPlayingTrack = (playingRows?.length ?? 0) > 0;
-      const trimmedMessage = message?.trim().slice(0, MAX_MESSAGE_LENGTH) || null;
-
-      const { data: insertedRow, error: insertError } = await supabase
-        .from("tracks")
-        .insert({
-          video_id: metadata.videoId,
-          title: metadata.title,
-          author_name: metadata.authorName,
-          thumbnail_url: metadata.thumbnailUrl,
-          requested_by: requestedBy.trim() || "익명",
-          message: trimmedMessage,
-          status: hasPlayingTrack ? "queued" : "playing",
-          started_at: hasPlayingTrack ? null : new Date().toISOString(),
-        })
-        .select("id")
-        .single();
-
-      if (insertError) {
-        throw new Error(`곡을 추가하지 못했습니다: ${insertError.message}`);
-      }
+      const result = await apiRequest<{ id: string }>("/api/jukebox/tracks", {
+        method: "POST",
+        body: { url, requestedBy, userId, message },
+      });
 
       await fetchAll();
-      return (insertedRow as { id: string }).id;
+      return result.id;
     },
-    [fetchAll]
+    [apiRequest, fetchAll, userId]
   );
 
   const addPlaylist = useCallback(
     async (url: string, requestedBy: string): Promise<AddPlaylistResult> => {
-      const supabase = getSupabaseClient();
-      if (!supabase) {
+      if (!isSupabaseConfigured) {
         throw new Error("Supabase 환경 변수가 설정되지 않았습니다.");
       }
 
-      const response = await fetch(
-        `/api/youtube/playlist?list=${encodeURIComponent(url.trim())}`
-      );
-      if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        throw new Error(
-          body?.error ?? "유튜브 재생목록을 불러오지 못했습니다."
-        );
-      }
-
-      const playlist = (await response.json()) as YoutubePlaylistResponse;
-
-      const { data: activeRows } = await supabase
-        .from("tracks")
-        .select("video_id, status")
-        .in("status", ["playing", "queued"]);
-
-      const existingVideoIds = new Set(
-        ((activeRows ?? []) as Array<{ video_id: string; status: string }>).map(
-          (row) => row.video_id
-        )
-      );
-      let hasPlayingTrack = (
-        (activeRows ?? []) as Array<{ status: string }>
-      ).some((row) => row.status === "playing");
-
-      const uniqueTracks: YoutubeMetadata[] = [];
-      let duplicateCount = 0;
-
-      for (const item of playlist.tracks) {
-        if (existingVideoIds.has(item.videoId)) {
-          duplicateCount += 1;
-          continue;
+      const result = await apiRequest<AddPlaylistResult>(
+        "/api/jukebox/playlist",
+        {
+          method: "POST",
+          body: { url, requestedBy, userId },
         }
-        existingVideoIds.add(item.videoId);
-        uniqueTracks.push(item);
-      }
-
-      if (uniqueTracks.length === 0) {
-        throw new Error(
-          "재생목록의 모든 곡이 이미 재생 중이거나 대기열에 등록되어 있습니다."
-        );
-      }
-
-      const requester = requestedBy.trim() || "마스터";
-      const baseMs = Date.now();
-      const rowsToInsert = uniqueTracks.map((item, index) => {
-        const shouldPlayNow = !hasPlayingTrack && index === 0;
-        if (shouldPlayNow) {
-          hasPlayingTrack = true;
-        }
-        const timestamp = new Date(baseMs + index * 1000).toISOString();
-        return {
-          video_id: item.videoId,
-          title: item.title,
-          author_name: item.authorName,
-          thumbnail_url: item.thumbnailUrl,
-          requested_by: requester,
-          message: null,
-          status: shouldPlayNow ? "playing" : "queued",
-          created_at: timestamp,
-          started_at: shouldPlayNow ? timestamp : null,
-        };
-      });
-
-      const { data: insertedRows, error: insertError } = await supabase
-        .from("tracks")
-        .insert(rowsToInsert)
-        .select("id");
-
-      if (insertError) {
-        throw new Error(
-          `재생목록 곡을 추가하지 못했습니다: ${insertError.message}`
-        );
-      }
+      );
 
       await fetchAll();
-
-      return {
-        playlistTitle: playlist.playlistTitle,
-        addedCount: rowsToInsert.length,
-        skippedCount: playlist.skippedCount,
-        duplicateCount,
-        addedIds: ((insertedRows ?? []) as Array<{ id: string }>).map(
-          (row) => row.id
-        ),
-      };
+      return result;
     },
-    [fetchAll]
+    [apiRequest, fetchAll, userId]
   );
 
   const toggleVote = useCallback(
     async (trackId: string, type: VoteType) => {
-      const supabase = getSupabaseClient();
-      if (!supabase || !userId) return;
-
-      const existing = votes.find(
-        (vote) =>
-          vote.track_id === trackId &&
-          vote.user_id === userId &&
-          vote.type === type
-      );
-
-      if (existing) {
-        await supabase.from("votes").delete().eq("id", existing.id);
+      if (!isSupabaseConfigured || !userId) return;
+      try {
+        await apiRequest("/api/jukebox/votes", {
+          method: "POST",
+          body: { trackId, userId, type },
+        });
         await fetchAll();
-        return;
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "투표를 처리하지 못했습니다."
+        );
       }
-
-      const { error: insertError } = await supabase.from("votes").insert({
-        track_id: trackId,
-        user_id: userId,
-        type,
-      });
-
-      if (insertError) {
-        console.error("Failed to insert vote:", insertError.message);
-        return;
-      }
-
-      if (type === "skip") {
-        const { count } = await supabase
-          .from("votes")
-          .select("*", { count: "exact", head: true })
-          .eq("track_id", trackId)
-          .eq("type", "skip");
-
-        if ((count ?? 0) >= SKIP_THRESHOLD) {
-          await advanceToNextTrack(trackId, "skipped");
-          return;
-        }
-      }
-
-      await fetchAll();
     },
-    [votes, userId, fetchAll, advanceToNextTrack]
+    [apiRequest, fetchAll, userId]
   );
 
   const removeTrack = useCallback(
     async (trackId: string) => {
-      const supabase = getSupabaseClient();
-      if (!supabase) return;
-
-      await supabase
-        .from("tracks")
-        .delete()
-        .eq("id", trackId)
-        .eq("status", "queued");
-
-      await fetchAll();
+      if (!isSupabaseConfigured) return;
+      try {
+        await apiRequest(`/api/jukebox/tracks/${encodeURIComponent(trackId)}`, {
+          method: "DELETE",
+        });
+        await fetchAll();
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "곡을 삭제하지 못했습니다."
+        );
+      }
     },
-    [fetchAll]
+    [apiRequest, fetchAll]
   );
 
   const playTrackNow = useCallback(
     async (trackId: string) => {
-      const supabase = getSupabaseClient();
-      if (!supabase) return;
-
-      await supabase
-        .from("tracks")
-        .update({ status: "skipped" })
-        .eq("status", "playing");
-
-      await supabase
-        .from("tracks")
-        .update({
-          status: "playing",
-          started_at: new Date().toISOString(),
-        })
-        .eq("id", trackId);
-
+      if (!isSupabaseConfigured) return;
+      await apiRequest("/api/jukebox/tracks/play-now", {
+        method: "POST",
+        body: { trackId },
+      });
       await fetchAll();
     },
-    [fetchAll]
+    [apiRequest, fetchAll]
   );
 
   const reorderQueue = useCallback(
     async (orderedTrackIds: string[]) => {
-      const supabase = getSupabaseClient();
-      if (!supabase || orderedTrackIds.length < 2) return;
+      if (!isSupabaseConfigured || orderedTrackIds.length < 2) return;
 
       const queuedTracks = tracks.filter((track) => track.status === "queued");
       const timestamps = queuedTracks
         .map((track) => Date.parse(track.created_at))
         .filter((ms) => Number.isFinite(ms));
-
       const baseMs =
         timestamps.length > 0 ? Math.min(...timestamps) : Date.now();
 
       const nextCreatedAtById = new Map<string, string>();
       orderedTrackIds.forEach((id, index) => {
-        nextCreatedAtById.set(id, new Date(baseMs + index * 1000).toISOString());
+        nextCreatedAtById.set(
+          id,
+          new Date(baseMs + index * 1000).toISOString()
+        );
       });
 
       setTracks((prev) =>
@@ -724,54 +560,46 @@ export function useJukebox(userId: string): UseJukeboxResult {
         })
       );
 
-      await Promise.all(
-        orderedTrackIds.map((id) => {
-          const nextCreatedAt = nextCreatedAtById.get(id);
-          if (!nextCreatedAt) return Promise.resolve();
-          return supabase
-            .from("tracks")
-            .update({ created_at: nextCreatedAt })
-            .eq("id", id)
-            .eq("status", "queued");
-        })
-      );
-
+      await apiRequest("/api/jukebox/tracks/reorder", {
+        method: "POST",
+        body: { orderedTrackIds },
+      });
       await fetchAll();
     },
-    [tracks, fetchAll]
+    [apiRequest, fetchAll, tracks]
   );
 
   const clearQueue = useCallback(async () => {
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
-
-    await supabase.from("tracks").delete().eq("status", "queued");
+    if (!isSupabaseConfigured) return;
+    await apiRequest("/api/jukebox/tracks", { method: "DELETE" });
     await fetchAll();
-  }, [fetchAll]);
+  }, [apiRequest, fetchAll]);
 
-  const updateVolume = useCallback(async (nextVolume: number) => {
-    const clamped = Math.max(0, Math.min(100, Math.round(nextVolume)));
-    const nextMuted = clamped === 0;
-    setVolumeState(clamped);
-    setIsMutedState(nextMuted);
+  const updateVolume = useCallback(
+    async (nextVolume: number) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(nextVolume)));
+      const nextMuted = clamped === 0;
+      setVolumeState(clamped);
+      setIsMutedState(nextMuted);
 
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
+      if (!isSupabaseConfigured) return;
 
-    if (volumeSyncTimerRef.current !== null) {
-      window.clearTimeout(volumeSyncTimerRef.current);
-    }
+      if (volumeSyncTimerRef.current !== null) {
+        window.clearTimeout(volumeSyncTimerRef.current);
+      }
 
-    volumeSyncTimerRef.current = window.setTimeout(() => {
-      volumeSyncTimerRef.current = null;
-      void supabase.from("player_settings").upsert({
-        id: 1,
-        volume: clamped,
-        is_muted: nextMuted,
-        updated_at: new Date().toISOString(),
-      });
-    }, VOLUME_SYNC_DEBOUNCE_MS);
-  }, []);
+      volumeSyncTimerRef.current = window.setTimeout(() => {
+        volumeSyncTimerRef.current = null;
+        void apiRequest("/api/jukebox/settings", {
+          method: "PATCH",
+          body: { volume: clamped, isMuted: nextMuted },
+        }).catch(() => {
+          // 볼륨 슬라이더 연속 조작 중 일시 오류 무시
+        });
+      }, VOLUME_SYNC_DEBOUNCE_MS);
+    },
+    [apiRequest]
+  );
 
   const toggleMute = useCallback(async () => {
     const nextMuted = !isMuted;
@@ -782,33 +610,26 @@ export function useJukebox(userId: string): UseJukeboxResult {
       volumeSyncTimerRef.current = null;
     }
 
-    const supabase = getSupabaseClient();
-    if (!supabase) return;
+    if (!isSupabaseConfigured) return;
 
-    await supabase.from("player_settings").upsert({
-      id: 1,
-      volume,
-      is_muted: nextMuted,
-      updated_at: new Date().toISOString(),
+    await apiRequest("/api/jukebox/settings", {
+      method: "PATCH",
+      body: { volume, isMuted: nextMuted },
     });
-  }, [isMuted, volume]);
+  }, [apiRequest, isMuted, volume]);
 
   const updateBgmMode = useCallback(
     async (nextMode: DefaultPresetId) => {
       setBgmModeState(nextMode);
 
-      const supabase = getSupabaseClient();
-      if (!supabase) return;
+      if (!isSupabaseConfigured) return;
 
-      await supabase.from("player_settings").upsert({
-        id: 1,
-        volume,
-        is_muted: isMuted,
-        bgm_mode: nextMode,
-        updated_at: new Date().toISOString(),
+      await apiRequest("/api/jukebox/settings", {
+        method: "PATCH",
+        body: { volume, isMuted, bgmMode: nextMode },
       });
     },
-    [volume, isMuted]
+    [apiRequest, volume, isMuted]
   );
 
   return {
