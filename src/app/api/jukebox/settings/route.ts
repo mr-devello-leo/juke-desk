@@ -1,15 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdminClient } from "@/lib/server/supabaseAdmin";
 
-const ALLOWED_BGM_MODES = new Set([
-  "auto",
-  "christmas",
-  "jazz",
-  "piano",
-  "synthwave",
-  "custom",
-]);
-
 export async function PATCH(request: NextRequest) {
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -19,7 +10,7 @@ export async function PATCH(request: NextRequest) {
     );
   }
 
-  let body: { volume?: number; isMuted?: boolean; bgmMode?: string };
+  let body: { volume?: number; isMuted?: boolean };
   try {
     body = (await request.json()) as typeof body;
   } catch {
@@ -34,7 +25,6 @@ export async function PATCH(request: NextRequest) {
     updated_at: string;
     volume?: number;
     is_muted?: boolean;
-    bgm_mode?: string;
   } = {
     id: 1,
     updated_at: new Date().toISOString(),
@@ -46,16 +36,6 @@ export async function PATCH(request: NextRequest) {
 
   if (typeof body.isMuted === "boolean") {
     payload.is_muted = body.isMuted;
-  }
-
-  if (typeof body.bgmMode === "string") {
-    if (!ALLOWED_BGM_MODES.has(body.bgmMode)) {
-      return NextResponse.json(
-        { error: "지원하지 않는 BGM 테마입니다." },
-        { status: 400 }
-      );
-    }
-    payload.bgm_mode = body.bgmMode;
   }
 
   const { error } = await supabase.from("player_settings").upsert(payload);

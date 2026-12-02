@@ -6,7 +6,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type FormEvent,
 } from "react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
@@ -18,12 +17,10 @@ import YouTube, {
 import {
   ArrowLeft,
   Disc3,
-  Loader2,
   MessageSquareQuote,
   Music2,
   Play,
   QrCode,
-  Settings2,
   SkipForward,
   Smartphone,
   Sparkles,
@@ -31,43 +28,9 @@ import {
 } from "lucide-react";
 import { SetupGuideBanner } from "@/components/SetupGuideBanner";
 import { useJukebox } from "@/hooks/useJukebox";
-import {
-  getAutoRecommendedPresetId,
-  getNextFallbackPresetId,
-  getStoredDefaultBgmConfig,
-  INITIAL_DEFAULT_BGM_CONFIG,
-  PRESET_ORDER,
-  RECOMMENDED_PRESETS,
-  resolveDefaultTrack,
-  saveStoredDefaultBgmConfig,
-  type DefaultBgmConfig,
-  type DefaultPresetId,
-  type DefaultTrack,
-} from "@/lib/defaultTrack";
-import { extractYoutubeVideoId } from "@/lib/youtube";
-import type { YoutubeMetadata } from "@/types/jukebox";
+import type { RecommendedBgmTrack } from "@/types/jukebox";
 
 const emptySubscribe = () => () => {};
-
-function useStoredDefaultBgmConfig() {
-  const raw = useSyncExternalStore(
-    emptySubscribe,
-    () => JSON.stringify(getStoredDefaultBgmConfig()),
-    () => JSON.stringify(INITIAL_DEFAULT_BGM_CONFIG)
-  );
-  return JSON.parse(raw) as DefaultBgmConfig;
-}
-
-function useAutoRecommendedPresetId(): Exclude<
-  DefaultPresetId,
-  "auto" | "custom"
-> {
-  return useSyncExternalStore(
-    emptySubscribe,
-    () => getAutoRecommendedPresetId(new Date()),
-    () => "jazz"
-  );
-}
 
 function useRemoteOrigin(): string {
   return useSyncExternalStore(
@@ -99,26 +62,22 @@ export function HostPlayer() {
     queue,
     volume,
     isMuted,
-    bgmMode,
+    isLoading,
     skipThreshold,
     isConfigured,
     advanceToNextTrack,
-    updateBgmMode,
+    selectRecommendedBgm,
   } = useJukebox("host-player", sessionMasterKey);
 
-  const storedConfig = useStoredDefaultBgmConfig();
-  const autoPresetId = useAutoRecommendedPresetId();
   const remoteOrigin = useRemoteOrigin();
-
-  const [configOverride, setConfigOverride] = useState<DefaultBgmConfig | null>(
-    null
-  );
   const [isDefaultBgmEnabled, setIsDefaultBgmEnabled] = useState(true);
-  const [isEditingDefault, setIsEditingDefault] = useState(false);
   const [showQrCode, setShowQrCode] = useState(true);
-  const [defaultUrlInput, setDefaultUrlInput] = useState("");
-  const [isSavingDefault, setIsSavingDefault] = useState(false);
-  const [defaultFormError, setDefaultFormError] = useState<string | null>(null);
+  const [bgmTurn, setBgmTurn] = useState(0);
+  const [bgmSelection, setBgmSelection] = useState<{
+    turn: number;
+    track: RecommendedBgmTrack | null;
+    error?: string;
+  } | null>(null);
 
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [wakeLockActive, setWakeLockActive] = useState(false);
@@ -127,29 +86,62 @@ export function HostPlayer() {
   const playerRef = useRef<YouTubePlayer | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const errorSkipTimerRef = useRef<number | null>(null);
-  const defaultErrorCountRef = useRef<number>(0);
+  const previousBgmVideoIdRef = useRef<string | null>(null);
+  const failedBgmVideoIdsRef = useRef(new Set<string>());
+  const bgmRequestRef = useRef(Promise.resolve());
 
-  const localConfig = configOverride ?? storedConfig;
-  const effectiveMode: DefaultPresetId =
-    bgmMode === "custom" && !localConfig.customTrack ? "auto" : bgmMode;
-  const bgmConfig: DefaultBgmConfig = {
-    mode: effectiveMode,
-    customTrack: localConfig.customTrack,
-  };
-  const defaultTrack = resolveDefaultTrack(bgmConfig, autoPresetId);
-  const isPlayingDefault = !nowPlaying && isDefaultBgmEnabled;
+  const shouldPlayBgm =
+    isDefaultBgmEnabled && !nowPlaying && queue.length === 0;
+  const activeBgmSelection =
+    shouldPlayBgm && isUnlocked && bgmSelection?.turn === bgmTurn
+      ? bgmSelection
+      : null;
+  const currentBgm = activeBgmSelection?.track;
+  const isBgmLoading = isConfigured && shouldPlayBgm && !activeBgmSelection;
+  const notice = playerNotice ?? activeBgmSelection?.error;
 
-  const updateLocalBgmConfig = (
-    next: DefaultBgmConfig,
-    resetErrorCount = true
-  ) => {
-    saveStoredDefaultBgmConfig(next);
-    setConfigOverride(next);
-    setPlayerNotice(null);
-    if (resetErrorCount) {
-      defaultErrorCountRef.current = 0;
-    }
-  };
+  useEffect(() => {
+    if (!isUnlocked || !isConfigured || isLoading) return;
+
+    let cancelled = false;
+    // 이전 전환의 응답이 늦어져도 원격 표시가 최신 요청 순서를 따릅니다.
+    bgmRequestRef.current = bgmRequestRef.current.then(async () => {
+      if (cancelled) return;
+
+      try {
+        const track = await selectRecommendedBgm(
+          shouldPlayBgm,
+          previousBgmVideoIdRef.current,
+          Array.from(failedBgmVideoIdsRef.current)
+        );
+        if (cancelled) return;
+
+        if (track) {
+          previousBgmVideoIdRef.current = track.videoId;
+        }
+        setBgmSelection(shouldPlayBgm ? { turn: bgmTurn, track } : null);
+      } catch {
+        if (!cancelled && shouldPlayBgm) {
+          setBgmSelection({
+            turn: bgmTurn,
+            track: null,
+            error: "추천 BGM을 불러오지 못했습니다.",
+          });
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    bgmTurn,
+    isConfigured,
+    isLoading,
+    isUnlocked,
+    selectRecommendedBgm,
+    shouldPlayBgm,
+  ]);
 
   const requestWakeLock = useCallback(async () => {
     if (typeof navigator === "undefined" || !("wakeLock" in navigator)) {
@@ -224,7 +216,7 @@ export function HostPlayer() {
     }
   };
 
-  const handleTrackEnd: YouTubeProps["onEnd"] = (event: YouTubeEvent) => {
+  const handleTrackEnd: YouTubeProps["onEnd"] = () => {
     setPlayerNotice(null);
 
     if (nowPlaying) {
@@ -232,18 +224,8 @@ export function HostPlayer() {
       return;
     }
 
-    if (isDefaultBgmEnabled) {
-      event.target.seekTo(0, true);
-      event.target.playVideo();
-    }
-  };
-
-  const handlePlayerStateChange: YouTubeProps["onStateChange"] = (
-    event: YouTubeEvent<number>
-  ) => {
-    if (event.data === 1) {
-      defaultErrorCountRef.current = 0;
-      setPlayerNotice(null);
+    if (currentBgm) {
+      setBgmTurn((turn) => (turn === bgmTurn ? turn + 1 : turn));
     }
   };
 
@@ -257,29 +239,10 @@ export function HostPlayer() {
     }
 
     if (!nowPlaying) {
-      defaultErrorCountRef.current += 1;
-      if (defaultErrorCountRef.current >= PRESET_ORDER.length) {
-        setPlayerNotice(
-          `추천 BGM을 연속으로 재생하지 못했습니다 (YouTube Error ${code}). 네트워크 상태를 확인하거나 아래 추천 테마 버튼을 눌러 다시 시도해 주세요.`
-        );
-        return;
+      if (currentBgm) {
+        failedBgmVideoIdsRef.current.add(currentBgm.videoId);
+        setBgmTurn((turn) => (turn === bgmTurn ? turn + 1 : turn));
       }
-
-      const fallbackPresetId = getNextFallbackPresetId(defaultTrack.presetId);
-      const fallbackTrack = RECOMMENDED_PRESETS[fallbackPresetId];
-      setPlayerNotice(
-        `기본 BGM을 재생할 수 없어 (Error ${code}) 2초 뒤 '${fallbackTrack.label}' 테마로 자동 전환합니다.`
-      );
-      errorSkipTimerRef.current = window.setTimeout(() => {
-        updateLocalBgmConfig(
-          {
-            ...bgmConfig,
-            mode: fallbackPresetId,
-          },
-          false
-        );
-        void updateBgmMode(fallbackPresetId);
-      }, 2000);
       return;
     }
 
@@ -292,63 +255,6 @@ export function HostPlayer() {
       setPlayerNotice(null);
       void advanceToNextTrack(failedTrackId, "skipped", "error");
     }, 2000);
-  };
-
-  const handleSelectMode = (mode: DefaultPresetId) => {
-    updateLocalBgmConfig({
-      ...bgmConfig,
-      mode,
-    });
-    void updateBgmMode(mode);
-  };
-
-  const handleSaveCustomTrack = async (event: FormEvent) => {
-    event.preventDefault();
-    setDefaultFormError(null);
-
-    const videoId = extractYoutubeVideoId(defaultUrlInput);
-    if (!videoId) {
-      setDefaultFormError("올바른 유튜브 링크 또는 영상 ID를 입력해 주세요.");
-      return;
-    }
-
-    setIsSavingDefault(true);
-    try {
-      const response = await fetch(
-        `/api/youtube/oembed?videoId=${encodeURIComponent(videoId)}`
-      );
-      if (!response.ok) {
-        const body = (await response.json().catch(() => null)) as {
-          error?: string;
-        } | null;
-        throw new Error(
-          body?.error ?? "유튜브 영상 정보를 가져오지 못했습니다."
-        );
-      }
-
-      const metadata = (await response.json()) as YoutubeMetadata;
-      const customTrack: DefaultTrack = {
-        presetId: "custom",
-        label: "직접 설정",
-        videoId: metadata.videoId,
-        title: metadata.title,
-        authorName: metadata.authorName,
-      };
-
-      updateLocalBgmConfig({
-        mode: "custom",
-        customTrack,
-      });
-      void updateBgmMode("custom");
-      setDefaultUrlInput("");
-      setIsEditingDefault(false);
-    } catch (err) {
-      setDefaultFormError(
-        err instanceof Error ? err.message : "기본 BGM 저장에 실패했습니다."
-      );
-    } finally {
-      setIsSavingDefault(false);
-    }
   };
 
   const youtubeOpts: YouTubeProps["opts"] = {
@@ -393,7 +299,13 @@ export function HostPlayer() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setIsDefaultBgmEnabled((prev) => !prev)}
+            aria-pressed={isDefaultBgmEnabled}
+            onClick={() => {
+              failedBgmVideoIdsRef.current.clear();
+              setPlayerNotice(null);
+              setBgmTurn((turn) => turn + 1);
+              setIsDefaultBgmEnabled((prev) => !prev);
+            }}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition ${
               isDefaultBgmEnabled
                 ? "bg-indigo-500/15 text-indigo-300 ring-1 ring-indigo-500/30 hover:bg-indigo-500/25"
@@ -453,8 +365,7 @@ export function HostPlayer() {
               </h2>
               <p className="mx-auto max-w-md text-xs leading-relaxed break-keep text-zinc-400">
                 자동재생과 화면 꺼짐 방지를 켜기 위해 처음 한 번만 눌러주세요.
-                대기열이 비어 있으면 추천 BGM({defaultTrack.label})이 바로
-                재생됩니다.
+                대기열이 비어 있으면 이전에 재생한 신청곡을 추천 BGM으로 틀어줍니다.
               </p>
             </div>
             <button
@@ -479,14 +390,13 @@ export function HostPlayer() {
               iframeClassName="h-full w-full"
             />
           </div>
-        ) : isDefaultBgmEnabled ? (
+        ) : currentBgm ? (
           <div className="aspect-video w-full bg-black">
             <YouTube
-              key={`default-${defaultTrack.videoId}`}
-              videoId={defaultTrack.videoId}
+              key={`bgm-${bgmTurn}-${currentBgm.videoId}`}
+              videoId={currentBgm.videoId}
               opts={youtubeOpts}
               onReady={handlePlayerReady}
-              onStateChange={handlePlayerStateChange}
               onEnd={handleTrackEnd}
               onError={handlePlayerError}
               className="h-full w-full"
@@ -497,7 +407,11 @@ export function HostPlayer() {
           <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 px-5 py-8 text-center sm:aspect-video sm:min-h-0 sm:p-6">
             <Disc3 className="h-11 w-11 text-zinc-700 sm:h-12 sm:w-12" />
             <p className="text-sm font-medium break-keep text-zinc-300 sm:text-base">
-              대기열이 비어 있습니다 (추천 BGM OFF)
+              {!isDefaultBgmEnabled
+                ? "대기열이 비어 있습니다 (추천 BGM OFF)"
+                : isLoading || queue.length > 0 || isBgmLoading
+                  ? "다음 곡을 불러오는 중입니다."
+                  : "재생 가능한 추천 BGM이 없습니다."}
             </p>
             <p className="max-w-xs text-xs leading-relaxed break-keep text-zinc-500">
               직원들이 리모컨에서 유튜브 링크를 신청하면 자동으로 재생이
@@ -507,9 +421,9 @@ export function HostPlayer() {
         )}
       </section>
 
-      {playerNotice && (
-        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed break-keep text-amber-200 sm:text-sm">
-          {playerNotice}
+      {notice && (
+        <div role="status" className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed break-keep text-amber-200 sm:text-sm">
+          {notice}
         </div>
       )}
 
@@ -519,23 +433,17 @@ export function HostPlayer() {
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
-                {nowPlaying ? "Now Playing" : "Default BGM"}
+                {nowPlaying ? "Now Playing" : "추천 BGM"}
               </p>
-              {isPlayingDefault && (
+              {currentBgm && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-indigo-300">
                   <Sparkles className="h-3 w-3 shrink-0" />
-                  {bgmConfig.mode === "auto"
-                    ? `자동 추천 · ${defaultTrack.label}`
-                    : defaultTrack.label}
+                  자동 추천
                 </span>
               )}
             </div>
             <p className="line-clamp-2 text-sm font-bold leading-snug text-white sm:truncate sm:text-base">
-              {nowPlaying
-                ? nowPlaying.title
-                : isDefaultBgmEnabled
-                  ? defaultTrack.title
-                  : "재생 대기 중"}
+              {nowPlaying?.title ?? currentBgm?.title ?? "재생 대기 중"}
             </p>
             {nowPlaying ? (
               <div className="space-y-1.5">
@@ -551,24 +459,15 @@ export function HostPlayer() {
                   </p>
                 )}
               </div>
-            ) : isDefaultBgmEnabled ? (
+            ) : currentBgm ? (
               <p className="text-xs leading-relaxed break-keep text-zinc-400">
-                {defaultTrack.authorName ? `${defaultTrack.authorName} · ` : ""}
+                {currentBgm.authorName ? `${currentBgm.authorName} · ` : ""}
                 신청곡이 들어오면 즉시 해당 곡으로 전환됩니다
               </p>
             ) : null}
           </div>
 
-          <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:items-center">
-            <button
-              type="button"
-              onClick={() => setIsEditingDefault((prev) => !prev)}
-              className="inline-flex items-center justify-center gap-1.5 rounded-2xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-xs font-semibold whitespace-nowrap text-zinc-200 transition hover:bg-zinc-800 sm:px-3.5"
-            >
-              <Settings2 className="h-4 w-4 shrink-0" />
-              직접 링크 지정
-            </button>
-
+          <div className="flex shrink-0 items-center">
             <button
               type="button"
               disabled={!nowPlaying}
@@ -591,107 +490,7 @@ export function HostPlayer() {
             </button>
           </div>
         </div>
-
-        {/* Quick Theme Presets */}
-        <div className="space-y-2 border-t border-zinc-800/80 pt-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-zinc-400">추천 테마</p>
-            <span className="text-[11px] text-zinc-500">
-              마스터 리모컨과 실시간 동기화
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleSelectMode("auto")}
-              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition ${
-                bgmConfig.mode === "auto"
-                  ? "bg-indigo-600 text-white"
-                  : "bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800"
-              }`}
-            >
-              <Sparkles className="h-3 w-3 shrink-0" />
-              자동 추천
-            </button>
-
-            {PRESET_ORDER.map((presetId) => {
-              const preset = RECOMMENDED_PRESETS[presetId];
-              const isSelected = bgmConfig.mode === presetId;
-              return (
-                <button
-                  key={presetId}
-                  type="button"
-                  onClick={() => handleSelectMode(presetId)}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition ${
-                    isSelected
-                      ? "bg-indigo-600 text-white"
-                      : "bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800"
-                  }`}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-
-            {bgmConfig.customTrack && (
-              <button
-                type="button"
-                onClick={() => handleSelectMode("custom")}
-                className={`rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition ${
-                  bgmConfig.mode === "custom"
-                    ? "bg-indigo-600 text-white"
-                    : "bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800"
-                }`}
-              >
-                직접 설정
-              </button>
-            )}
-          </div>
-        </div>
       </section>
-
-      {/* Custom Default BGM Input */}
-      {isEditingDefault && (
-        <section className="rounded-3xl border border-indigo-500/30 bg-indigo-500/5 p-4 sm:p-5">
-          <div className="mb-3 space-y-1">
-            <h2 className="text-sm font-semibold text-white">
-              커스텀 기본 BGM 링크 지정
-            </h2>
-            <p className="text-xs leading-relaxed break-keep text-zinc-400">
-              추천 테마 대신 원하는 유튜브 라이브나 플레이리스트를 기본 곡으로
-              고정할 수 있습니다.
-            </p>
-          </div>
-
-          <form
-            onSubmit={handleSaveCustomTrack}
-            className="flex flex-col gap-2 sm:flex-row"
-          >
-            <input
-              type="text"
-              value={defaultUrlInput}
-              onChange={(event) => setDefaultUrlInput(event.target.value)}
-              placeholder="대기열이 비었을 때 재생할 유튜브 링크 입력"
-              disabled={isSavingDefault}
-              className="min-w-0 flex-1 rounded-2xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm text-white placeholder-zinc-500 focus:border-indigo-500 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={isSavingDefault}
-              className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold whitespace-nowrap text-white transition hover:bg-indigo-500 disabled:opacity-50"
-            >
-              {isSavingDefault && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              )}
-              저장
-            </button>
-          </form>
-
-          {defaultFormError && (
-            <p className="mt-2 text-xs text-red-400">{defaultFormError}</p>
-          )}
-        </section>
-      )}
 
       {/* Queue Preview + Remote QR Code */}
       <div
@@ -705,8 +504,9 @@ export function HostPlayer() {
           </h2>
           {queue.length === 0 ? (
             <p className="rounded-2xl border border-dashed border-zinc-800 px-4 py-6 text-center text-xs leading-relaxed break-keep text-zinc-500">
-              예정된 다음 곡이 없습니다. 현재 곡이 끝나면 추천 BGM(
-              {defaultTrack.label})이 재생됩니다.
+              예정된 다음 곡이 없습니다.
+              {nowPlaying && isDefaultBgmEnabled &&
+                " 현재 곡이 끝나면 재생 기록에서 추천 BGM을 고릅니다."}
             </p>
           ) : (
             <ul className="space-y-2">

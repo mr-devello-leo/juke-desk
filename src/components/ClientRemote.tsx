@@ -21,7 +21,6 @@ import {
   Radio,
   RotateCcw,
   SkipForward,
-  Sparkles,
   Trash2,
   Trophy,
   User,
@@ -33,13 +32,6 @@ import {
 import { NowPlayingVideo } from "@/components/NowPlayingVideo";
 import { SetupGuideBanner } from "@/components/SetupGuideBanner";
 import { useJukebox } from "@/hooks/useJukebox";
-import {
-  getAutoRecommendedPresetId,
-  PRESET_ORDER,
-  RECOMMENDED_PRESETS,
-  resolveDefaultTrack,
-  type DefaultPresetId,
-} from "@/lib/defaultTrack";
 import {
   addStoredMyTrackId,
   getOrCreateUserId,
@@ -78,17 +70,6 @@ function useClientIdentity() {
   return { userId, initialNickname, initialMyTrackIds };
 }
 
-function useAutoRecommendedPresetId(): Exclude<
-  DefaultPresetId,
-  "auto" | "custom"
-> {
-  return useSyncExternalStore(
-    emptySubscribe,
-    () => getAutoRecommendedPresetId(new Date()),
-    () => "jazz"
-  );
-}
-
 interface ClientRemoteProps {
   isMaster?: boolean;
   masterKey?: string;
@@ -120,7 +101,6 @@ export function ClientRemote({
     "history"
   );
   const [showVideo, setShowVideo] = useState(false);
-  const autoPresetId = useAutoRecommendedPresetId();
 
   const nickname = nicknameOverride ?? initialNickname;
   const myTrackIdSet = useMemo(
@@ -135,7 +115,7 @@ export function ClientRemote({
     topLikedTracks,
     volume,
     isMuted,
-    bgmMode,
+    recommendedBgm,
     isLoading,
     error,
     skipThreshold,
@@ -150,7 +130,6 @@ export function ClientRemote({
     removeTrack,
     updateVolume,
     toggleMute,
-    updateBgmMode,
   } = useJukebox(userId, masterKey);
 
   useEffect(() => {
@@ -317,18 +296,10 @@ export function ClientRemote({
     void runMasterAction("clear-queue", () => clearQueue());
   };
 
-  const handleSelectRemoteBgmMode = (mode: DefaultPresetId) => {
-    void runMasterAction(`bgm-${mode}`, () => updateBgmMode(mode));
-  };
-
+  const currentBgm = queue.length === 0 ? recommendedBgm : null;
   const skipProgress = nowPlaying
     ? Math.min(100, Math.round((nowPlaying.skipCount / skipThreshold) * 100))
     : 0;
-
-  const currentDefaultTrack =
-    bgmMode !== "custom"
-      ? resolveDefaultTrack({ mode: bgmMode, customTrack: null }, autoPresetId)
-      : null;
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-10">
@@ -602,31 +573,28 @@ export function ClientRemote({
           </div>
         ) : (
           <div className="space-y-4">
-            {showVideo && currentDefaultTrack && (
+            {showVideo && currentBgm && (
               <NowPlayingVideo
-                key={`default-${currentDefaultTrack.videoId}`}
-                videoId={currentDefaultTrack.videoId}
-                title={currentDefaultTrack.title}
+                key={`bgm-${currentBgm.videoId}`}
+                videoId={currentBgm.videoId}
+                title={currentBgm.title}
                 onClose={() => setShowVideo(false)}
               />
             )}
 
             <div className="flex flex-col items-center justify-center gap-2 py-4 text-center">
               <p className="text-sm font-medium text-zinc-200">
-                {currentDefaultTrack
-                  ? `현재 추천 BGM · ${currentDefaultTrack.label} 재생 중`
-                  : "현재 시즌·시간대 추천 BGM이 재생 중입니다."}
+                {currentBgm ? "현재 추천 BGM 재생 중" : "재생 대기 중"}
               </p>
-              {currentDefaultTrack && (
+              {currentBgm && (
                 <p className="max-w-md truncate text-xs text-zinc-400">
-                  {currentDefaultTrack.title}
+                  {currentBgm.title}
                 </p>
               )}
               <p className="text-xs text-zinc-500">
-                아래에서 유튜브 링크를 신청하면 추천 BGM에서 신청곡으로 바로
-                전환됩니다!
+                아래에서 유튜브 링크를 신청하면 바로 재생됩니다.
               </p>
-              {currentDefaultTrack && (
+              {currentBgm && (
                 <button
                   type="button"
                   onClick={() => setShowVideo((prev) => !prev)}
@@ -654,7 +622,7 @@ export function ClientRemote({
         )}
       </section>
 
-      {/* Remote Volume Control (+ Master Remote BGM Theme Switcher) */}
+      {/* Remote Volume Control */}
       <section className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/50 px-5 py-4">
         <div className="flex items-center gap-3">
           <button
@@ -697,55 +665,6 @@ export function ClientRemote({
             />
           </div>
         </div>
-
-        {isMaster && (
-          <div className="space-y-2 border-t border-zinc-800/80 pt-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300">
-                <Sparkles className="h-3.5 w-3.5" />
-                추천 BGM 테마 원격 변경
-              </span>
-              <span className="text-[11px] text-zinc-500">
-                대기열이 비었을 때 재생
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={!isConfigured || pendingActionId !== null}
-                onClick={() => handleSelectRemoteBgmMode("auto")}
-                className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition disabled:opacity-50 ${
-                  bgmMode === "auto"
-                    ? "bg-amber-500 font-bold text-zinc-950"
-                    : "bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800"
-                }`}
-              >
-                <Sparkles className="h-3 w-3 shrink-0" />
-                자동 추천
-              </button>
-
-              {PRESET_ORDER.map((presetId) => {
-                const preset = RECOMMENDED_PRESETS[presetId];
-                const isSelected = bgmMode === presetId;
-                return (
-                  <button
-                    key={presetId}
-                    type="button"
-                    disabled={!isConfigured || pendingActionId !== null}
-                    onClick={() => handleSelectRemoteBgmMode(presetId)}
-                    className={`rounded-xl px-3 py-1.5 text-xs font-medium whitespace-nowrap transition disabled:opacity-50 ${
-                      isSelected
-                        ? "bg-amber-500 font-bold text-zinc-950"
-                        : "bg-zinc-800/80 text-zinc-300 hover:bg-zinc-800"
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </section>
 
       {/* Add Track / Playlist Form */}

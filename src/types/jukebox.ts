@@ -54,10 +54,15 @@ export interface YoutubePlaylistResponse {
   skippedCount: number;
 }
 
+export type RecommendedBgmTrack = Pick<
+  YoutubeMetadata,
+  "videoId" | "title" | "authorName"
+>;
+
 export interface PlayerSettings {
   id: number;
   volume: number;
   is_muted: boolean;
-  bgm_mode?: string;
+  bgm_track?: RecommendedBgmTrack | null;
   updated_at: string;
 }

@@ -33,12 +33,12 @@ create table if not exists public.votes (
 create index if not exists votes_track_id_idx
   on public.votes (track_id);
 
--- 3. 플레이어 공용 설정 테이블 (원격 볼륨 조절 / 음소거 / 추천 BGM 테마)
+-- 3. 플레이어 공용 설정 테이블 (원격 볼륨 조절 / 음소거 / 현재 추천 BGM)
 create table if not exists public.player_settings (
   id integer primary key default 1 check (id = 1),
   volume integer not null default 70 check (volume >= 0 and volume <= 100),
   is_muted boolean not null default false,
-  bgm_mode text not null default 'auto',
+  bgm_track jsonb,
   updated_at timestamptz not null default now()
 );
 
@@ -49,11 +49,51 @@ alter table public.tracks
   add column if not exists message text;
 
 alter table public.player_settings
-  add column if not exists bgm_mode text not null default 'auto';
+  add column if not exists bgm_track jsonb;
 
-insert into public.player_settings (id, volume, is_muted, bgm_mode)
-values (1, 70, false, 'auto')
+insert into public.player_settings (id, volume, is_muted)
+values (1, 70, false)
 on conflict (id) do nothing;
+
+-- 대기열이 비었을 때 영상당 한 번의 동일한 확률로 재생 완료곡을 선택합니다.
+create or replace function public.select_recommended_bgm(
+  enabled boolean,
+  previous_video_id text,
+  failed_video_ids text[]
+)
+returns jsonb
+language sql
+set search_path = ''
+as $$
+  update public.player_settings
+  set bgm_track = (
+    select jsonb_build_object(
+      'videoId', candidate.video_id,
+      'title', candidate.title,
+      'authorName', candidate.author_name
+    )
+    from (
+      select distinct on (video_id) video_id, title, author_name
+      from public.tracks
+      where enabled
+        and status = 'played'
+        and video_id <> all (failed_video_ids)
+        and not exists (
+          select 1 from public.tracks where status in ('playing', 'queued')
+        )
+      order by video_id, created_at desc, id
+    ) as candidate
+    order by (candidate.video_id = previous_video_id), random()
+    limit 1
+  )
+  where id = 1
+  returning bgm_track;
+$$;
+
+revoke execute on function public.select_recommended_bgm(boolean, text, text[])
+  from public, anon, authenticated;
+grant execute on function public.select_recommended_bgm(boolean, text, text[])
+  to service_role;
 
 -- 4. RLS(Row Level Security) 설정
 -- 브라우저는 anon 키로 읽기(SELECT) 및 Realtime 구독만 허용합니다.

@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DefaultPresetId } from "@/lib/defaultTrack";
 import {
   getSupabaseClient,
   isSupabaseConfigured,
@@ -9,6 +8,7 @@ import {
 } from "@/lib/supabase";
 import type {
   PlayerSettings,
+  RecommendedBgmTrack,
   TopLikedTrack,
   Track,
   TrackWithVotes,
@@ -22,20 +22,6 @@ const HISTORY_LIMIT = 15;
 const TOP_LIKED_LIMIT = 10;
 
 export type AdvanceReason = "ended" | "error" | "force-skip";
-
-function parseBgmMode(raw?: string | null): DefaultPresetId {
-  if (
-    raw === "auto" ||
-    raw === "christmas" ||
-    raw === "jazz" ||
-    raw === "piano" ||
-    raw === "synthwave" ||
-    raw === "custom"
-  ) {
-    return raw;
-  }
-  return "auto";
-}
 
 export interface AddPlaylistResult {
   playlistTitle: string;
@@ -52,7 +38,7 @@ interface UseJukeboxResult {
   topLikedTracks: TopLikedTrack[];
   volume: number;
   isMuted: boolean;
-  bgmMode: DefaultPresetId;
+  recommendedBgm: RecommendedBgmTrack | null;
   isLoading: boolean;
   error: string | null;
   skipThreshold: number;
@@ -75,7 +61,11 @@ interface UseJukeboxResult {
   removeTrack: (trackId: string) => Promise<void>;
   updateVolume: (nextVolume: number) => Promise<void>;
   toggleMute: () => Promise<void>;
-  updateBgmMode: (nextMode: DefaultPresetId) => Promise<void>;
+  selectRecommendedBgm: (
+    enabled: boolean,
+    previousVideoId: string | null,
+    failedVideoIds: string[]
+  ) => Promise<RecommendedBgmTrack | null>;
   refresh: () => Promise<void>;
 }
 
@@ -88,12 +78,14 @@ export function useJukebox(
   const [topLikedTracks, setTopLikedTracks] = useState<TopLikedTrack[]>([]);
   const [volume, setVolumeState] = useState<number>(70);
   const [isMuted, setIsMutedState] = useState<boolean>(false);
-  const [bgmMode, setBgmModeState] = useState<DefaultPresetId>("auto");
+  const [recommendedBgm, setRecommendedBgm] =
+    useState<RecommendedBgmTrack | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(isSupabaseConfigured);
   const [error, setError] = useState<string | null>(null);
 
   const realtimeFetchTimerRef = useRef<number | null>(null);
   const volumeSyncTimerRef = useRef<number | null>(null);
+  const bgmRevisionRef = useRef(0);
 
   const apiRequest = useCallback(
     async <T = { ok: boolean }>(
@@ -137,6 +129,7 @@ export function useJukebox(
       return;
     }
 
+    const bgmRevision = bgmRevisionRef.current;
     const [activeResult, historyResult, settingsResult, allLikeVotesResult] =
       await Promise.all([
         supabase
@@ -276,8 +269,8 @@ export function useJukebox(
       const settings = settingsResult.data as PlayerSettings;
       setVolumeState(settings.volume);
       setIsMutedState(settings.is_muted);
-      if (settings.bgm_mode) {
-        setBgmModeState(parseBgmMode(settings.bgm_mode));
+      if (bgmRevision === bgmRevisionRef.current) {
+        setRecommendedBgm(settings.bgm_track ?? null);
       }
     }
 
@@ -337,8 +330,9 @@ export function useJukebox(
           if (typeof next?.is_muted === "boolean") {
             setIsMutedState(next.is_muted);
           }
-          if (typeof next?.bgm_mode === "string") {
-            setBgmModeState(parseBgmMode(next.bgm_mode));
+          if (next?.bgm_track !== undefined) {
+            bgmRevisionRef.current += 1;
+            setRecommendedBgm(next.bgm_track);
           }
         }
       )
@@ -618,18 +612,19 @@ export function useJukebox(
     });
   }, [apiRequest, isMuted, volume]);
 
-  const updateBgmMode = useCallback(
-    async (nextMode: DefaultPresetId) => {
-      setBgmModeState(nextMode);
-
-      if (!isSupabaseConfigured) return;
-
-      await apiRequest("/api/jukebox/settings", {
-        method: "PATCH",
-        body: { volume, isMuted, bgmMode: nextMode },
-      });
+  const selectRecommendedBgm = useCallback(
+    async (
+      enabled: boolean,
+      previousVideoId: string | null,
+      failedVideoIds: string[]
+    ) => {
+      const { track } = await apiRequest<{ track: RecommendedBgmTrack | null }>(
+        "/api/jukebox/bgm",
+        { method: "POST", body: { enabled, previousVideoId, failedVideoIds } }
+      );
+      return track;
     },
-    [apiRequest, volume, isMuted]
+    [apiRequest]
   );
 
   return {
@@ -639,7 +634,7 @@ export function useJukebox(
     topLikedTracks,
     volume,
     isMuted,
-    bgmMode,
+    recommendedBgm,
     isLoading,
     error,
     skipThreshold: SKIP_THRESHOLD,
@@ -654,7 +649,7 @@ export function useJukebox(
     removeTrack,
     updateVolume,
     toggleMute,
-    updateBgmMode,
+    selectRecommendedBgm,
     refresh: fetchAll,
   };
 }
