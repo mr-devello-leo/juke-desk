@@ -24,3 +24,103 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+[data-season="christmas"] {
+  --color-zinc-950: #0b1714;
+  --color-zinc-900: #12241e;
+  --color-zinc-800: #263c32;
+  --color-zinc-700: #365146;
+  --color-zinc-600: #81978b;
+  --color-zinc-500: #91a89a;
+  --color-zinc-400: #afc0b4;
+  --color-zinc-300: #d3dcd1;
+  --color-zinc-200: #ebe9db;
+  --color-zinc-100: #fcf4e5;
+  --color-indigo-200: #ffe4de;
+  --color-indigo-300: #f5bcaf;
+  --color-indigo-400: #eda697;
+  --color-indigo-500: #aa3a50;
+  --color-indigo-600: #922d42;
+  --color-emerald-300: #b9e5cb;
+  --color-emerald-400: #91cfac;
+  --color-emerald-500: #4d9677;
+  --christmas-gold: #efd49e;
+  --christmas-edge: #89734f80;
+}
+
+[data-season="christmas"] .jukebox-page {
+  background:
+    radial-gradient(ellipse 44rem 32rem at 8% 0%, #214337a8, transparent),
+    radial-gradient(ellipse 34rem 28rem at 100% 16rem, #5225304d, transparent),
+    #091510;
+}
+
+[data-season="christmas"] .jukebox-header {
+  min-block-size: 9.5rem;
+  padding: 1.25rem;
+  border: 1px solid var(--christmas-edge);
+  border-radius: 1.5rem;
+  background:
+    linear-gradient(90deg, #0b1915 0%, #0b1915ef 30%, #0b191544 100%),
+    url("/christmas-evergreen.webp") right 50% / auto 190% no-repeat,
+    #0b1915;
+  box-shadow: 0 12px 36px #060e0a55, inset 0 1px #ffe8b51c;
+}
+
+[data-season="christmas"] .jukebox-header h1 {
+  color: var(--color-zinc-100);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(1.55rem, 3.8vw, 2.4rem);
+  line-height: 1.08;
+  letter-spacing: -.035em;
+  text-shadow: 0 2px 12px #000a;
+}
+
+[data-season="christmas"] .jukebox-host-header h1 {
+  font-size: clamp(1.2rem, 3vw, 1.95rem);
+}
+
+[data-season="christmas"] .jukebox-host-header :is(h1, p) {
+  white-space: normal;
+  word-break: keep-all;
+}
+
+[data-season="christmas"] .jukebox-brand-icon {
+  background: linear-gradient(145deg, #46392a, #14261e);
+  color: var(--christmas-gold);
+  --tw-ring-color: var(--christmas-edge);
+}
+
+[data-season="christmas"] .jukebox-panel {
+  border-color: #3d5143;
+  background: linear-gradient(145deg, #1a3127, #11221b 75%);
+  box-shadow: 0 12px 28px #050e0a30, inset 0 1px #fff7e00a;
+}
+
+[data-season="christmas"] .jukebox-stage {
+  border-color: var(--christmas-edge);
+  background:
+    repeating-radial-gradient(circle at 100% 0%, #ead19c09 0 1px, transparent 1px 14px),
+    linear-gradient(140deg, #21392d, #11231b 70%);
+}
+
+[data-season="christmas"] .jukebox-stage-label {
+  color: var(--christmas-gold);
+}
+
+[data-season="christmas"] :is(button, a, input):focus-visible {
+  outline: 2px solid var(--christmas-gold);
+  outline-offset: 3px;
+}
+
+[data-season="christmas"] input[type="range"] {
+  color-scheme: dark;
+}
+
+@media (max-width: 639px) {
+  [data-season="christmas"] .jukebox-header {
+    padding: 1rem;
+    background-position: center, 68% center;
+    background-size: auto, auto 145%;
+  }
+}

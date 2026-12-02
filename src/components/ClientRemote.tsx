@@ -304,10 +304,10 @@ export function ClientRemote({
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6 sm:py-10">
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-5">
+      <header className="jukebox-header flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 pb-5">
         <div className="flex items-center gap-3">
           <div
-            className={`flex h-11 w-11 items-center justify-center rounded-2xl ring-1 ${
+            className={`jukebox-brand-icon flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ring-1 ${
               isMaster
                 ? "bg-amber-500/20 text-amber-300 ring-amber-500/40"
                 : "bg-indigo-500/20 text-indigo-400 ring-indigo-500/30"
@@ -400,9 +400,9 @@ export function ClientRemote({
       )}
 
       {/* Now Playing */}
-      <section className="rounded-3xl border border-zinc-800 bg-zinc-900/70 p-5 sm:p-6">
+      <section className="jukebox-panel jukebox-stage rounded-3xl border border-zinc-800 bg-zinc-900/70 p-5 sm:p-6">
         <div className="mb-4 flex items-center justify-between">
-          <span className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-400">
+          <span className="jukebox-stage-label inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-indigo-400">
             <span className="h-2 w-2 rounded-full bg-emerald-400" />
             Now Playing
           </span>
@@ -623,7 +623,7 @@ export function ClientRemote({
       </section>
 
       {/* Remote Volume Control */}
-      <section className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/50 px-5 py-4">
+      <section className="jukebox-panel space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/50 px-5 py-4">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -668,7 +668,7 @@ export function ClientRemote({
       </section>
 
       {/* Add Track / Playlist Form */}
-      <section className="rounded-3xl border border-zinc-800 bg-zinc-900/50 p-5">
+      <section className="jukebox-panel rounded-3xl border border-zinc-800 bg-zinc-900/50 p-5">
         <form onSubmit={handleSubmitForm} className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label

@@ -271,10 +271,10 @@ export function HostPlayer() {
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-5 px-4 py-5 sm:gap-6 sm:px-6 sm:py-8">
       {/* Top Bar */}
-      <header className="flex flex-col gap-3 border-b border-zinc-800 pb-4 sm:flex-row sm:items-center sm:justify-between">
+      <header className="jukebox-header jukebox-host-header flex flex-col gap-3 border-b border-zinc-800 pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/30">
+            <div className="jukebox-brand-icon flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/30">
               <Volume2 className="h-5 w-5" />
             </div>
             <div className="min-w-0">
@@ -353,7 +353,7 @@ export function HostPlayer() {
       {!isConfigured && <SetupGuideBanner />}
 
       {/* Player Stage */}
-      <section className="relative overflow-hidden rounded-3xl border border-zinc-800 bg-zinc-950">
+      <section className="jukebox-panel jukebox-stage relative overflow-hidden rounded-3xl border border-zinc-800 bg-zinc-950">
         {!isUnlocked ? (
           <div className="flex min-h-[270px] flex-col items-center justify-center gap-4 px-5 py-8 text-center sm:aspect-video sm:min-h-0 sm:p-6">
             <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-400 ring-1 ring-indigo-500/40 sm:h-16 sm:w-16">
@@ -428,7 +428,7 @@ export function HostPlayer() {
       )}
 
       {/* Now Playing Info + Host Controls */}
-      <section className="space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5">
+      <section className="jukebox-panel space-y-4 rounded-3xl border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -540,7 +540,7 @@ export function HostPlayer() {
         </section>
 
         {showQrCode && (
-          <aside className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-zinc-800 bg-zinc-900/60 p-4 text-center">
+          <aside className="jukebox-panel flex flex-col items-center justify-center gap-3 rounded-3xl border border-zinc-800 bg-zinc-900/60 p-4 text-center">
             <div className="rounded-2xl bg-white p-2.5 shadow-sm">
               <QRCodeSVG
                 value={remoteOrigin}
